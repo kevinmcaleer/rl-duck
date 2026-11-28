@@ -158,12 +158,19 @@ class _BNO055:
 
 class _BNO085:
     def __init__(self, i2c, upside_down, calibrate, sampling_freq):
-        from adafruit_bno08x import (
-            BNO_REPORT_ACCELEROMETER,
-            BNO_REPORT_GYROSCOPE,
-            BNO_REPORT_MAGNETOMETER,
-        )
-        from adafruit_bno08x.i2c import BNO08X_I2C
+        try:
+            from adafruit_bno08x import (
+                BNO_REPORT_ACCELEROMETER,
+                BNO_REPORT_GYROSCOPE,
+                BNO_REPORT_MAGNETOMETER,
+            )
+            from adafruit_bno08x.i2c import BNO08X_I2C
+        except ModuleNotFoundError as e:
+            raise ModuleNotFoundError(
+                "[IMU] Found a BNO085 but the adafruit_bno08x library is missing. "
+                "With the runtime venv active run:  pip install adafruit-circuitpython-bno08x  "
+                "(or run runtime/bno085/install.sh, which does that and copies this file into the runtime)."
+            ) from e
 
         self._features = (BNO_REPORT_ACCELEROMETER, BNO_REPORT_GYROSCOPE)
         self._mag_feature = BNO_REPORT_MAGNETOMETER

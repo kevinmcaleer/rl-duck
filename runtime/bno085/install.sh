@@ -11,7 +11,7 @@ PKG="$RUNTIME/mini_bdx_runtime/mini_bdx_runtime"
 [ -n "${VIRTUAL_ENV:-}" ] || { echo "Activate the runtime venv first (workon open-duck_mini-runtime)"; exit 1; }
 
 echo "== Installing adafruit-circuitpython-bno08x into $VIRTUAL_ENV"
-pip install --upgrade adafruit-circuitpython-bno08x
+pip install --upgrade -r "$HERE/requirements.txt"
 
 if [ ! -f "$PKG/raw_imu_bno055_orig.py" ]; then
   cp "$PKG/raw_imu.py" "$PKG/raw_imu_bno055_orig.py"
