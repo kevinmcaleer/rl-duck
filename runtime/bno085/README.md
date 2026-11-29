@@ -62,11 +62,13 @@ git clone https://github.com/kevinmcaleer/rl-duck.git ~/rl-duck   # or git pull
 ~/rl-duck/runtime/bno085/install.sh ~/Open_Duck_Mini_Runtime
 ```
 
-`install.sh` installs `adafruit-circuitpython-bno08x`, backs up the original
+`install.sh` installs `adafruit-circuitpython-bno08x` (listed in `requirements.txt`), backs up the original
 file as `raw_imu_bno055_orig.py`, copies in the new `raw_imu.py` and
 `scripts/check_imu.py`, and checks the I2C speed setting.
 
 ## Test
+
+Run these from the runtime folder after `install.sh`, not from `~/rl-duck`. If you only want to try the file in place, install the library first with `pip install -r ~/rl-duck/runtime/bno085/requirements.txt`.
 
 ```bash
 cd ~/Open_Duck_Mini_Runtime

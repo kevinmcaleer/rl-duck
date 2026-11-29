@@ -1,0 +1,1 @@
+adafruit-circuitpython-bno08x>=1.2
