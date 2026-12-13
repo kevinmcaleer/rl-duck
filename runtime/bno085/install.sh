@@ -19,7 +19,8 @@ if [ ! -f "$PKG/raw_imu_bno055_orig.py" ]; then
 fi
 cp "$HERE/raw_imu.py" "$PKG/raw_imu.py"
 cp "$HERE/check_imu.py" "$RUNTIME/scripts/check_imu.py"
-echo "== Installed raw_imu.py and scripts/check_imu.py"
+cp "$HERE/time_walk.py" "$RUNTIME/scripts/time_walk.py"
+echo "== Installed raw_imu.py, scripts/check_imu.py and scripts/time_walk.py"
 
 LOADED="$(cd /tmp && python -c 'import mini_bdx_runtime.raw_imu as m; print(m.__file__)')"
 case "$LOADED" in
