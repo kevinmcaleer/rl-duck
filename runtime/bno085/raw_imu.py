@@ -23,12 +23,25 @@ Axis remap:
       DUCK_IMU_REMAP="0,-1,0, 1,0,0, 0,0,1"
   scripts/check_imu.py tells you whether the frame is right.
 
+Where the chip is read:
+  DUCK_IMU_MODE=process (default) reads the chip in a separate Python
+  process and shares the newest sample through shared memory. The
+  adafruit_bno08x driver is pure Python and busy; read from a thread it
+  competes with the control loop for the GIL and can add tens of ms to
+  every policy step. In its own process it runs on another core and
+  get_data() costs a few microseconds.
+  DUCK_IMU_MODE=thread keeps the old background thread in the same process.
+  Calibration (calibrate=True) always runs in-process.
+
 BNO085 on a Raspberry Pi needs the I2C bus at 400 kHz:
   add  dtparam=i2c_arm_baudrate=400000  to /boot/firmware/config.txt and reboot.
 """
 
 import os
 import pickle
+import signal
+import subprocess
+import sys
 import time
 from queue import Queue
 from threading import Thread
@@ -84,6 +97,18 @@ def _remap_from_env(default):
     if not np.allclose(m @ m.T, np.eye(3)) or not np.isclose(np.linalg.det(m), 1.0):
         raise ValueError("DUCK_IMU_REMAP must be a proper rotation (orthonormal, det=+1)")
     return m
+
+
+def _open_device(sampling_freq, upside_down, calibrate):
+    # Bus speed on a Pi comes from dtparam=i2c_arm_baudrate, not from here.
+    i2c = busio.I2C(board.SCL, board.SDA)
+    imu_type = _detect_imu_type(i2c)
+    if imu_type == "bno085":
+        report_hz = float(os.environ.get("DUCK_IMU_HZ", sampling_freq))
+        dev = _BNO085(i2c, upside_down, calibrate, report_hz)
+    else:
+        dev = _BNO055(i2c, upside_down, calibrate)
+    return imu_type, dev
 
 
 class _BNO055:
@@ -218,8 +243,19 @@ class _BNO085:
         exit()
 
     def read(self):
-        accel = np.array(self.imu.acceleration, dtype=float)
-        gyro = np.array(self.imu.gyro, dtype=float)
+        imu = self.imu
+        try:
+            # One pass over the pending packets for both reports. The public
+            # .acceleration and .gyro properties each do a full pass (more
+            # I2C transactions and parsing for nothing).
+            imu._process_available_packets()
+            accel = imu._readings[self._features[0]]
+            gyro = imu._readings[self._features[1]]
+        except (AttributeError, KeyError):
+            accel = imu.acceleration
+            gyro = imu.gyro
+        accel = np.array(accel, dtype=float)
+        gyro = np.array(gyro, dtype=float)
         return self.remap @ gyro, self.remap @ accel
 
     def recover(self):
@@ -234,110 +270,309 @@ class _BNO085:
         self._connect()
 
 
-# TODO filter spikes
+# Shared memory layout (float64 slots) between the IMU process and the caller.
+_SEQ, _STATUS = 0, 1
+_GYRO = slice(2, 5)
+_ACC = slice(5, 8)
+_T_SAMPLE = 8  # time.monotonic() of the newest sample (system wide clock)
+_READ_MS, _READ_MS_AVG, _READ_MS_MAX = 9, 10, 11
+_ERRORS, _SAMPLES, _RECOVERS = 12, 13, 14
+_SLOTS = 16
+_STATUS_STARTING, _STATUS_BNO085, _STATUS_BNO055, _STATUS_FAILED = 0, 1, 2, -1
+
+
+class _Stats:
+    """Read timings of the worker, kept in a small float array."""
+
+    def __init__(self, buf):
+        self.buf = buf
+
+    def sample(self, gyro, acc, read_s):
+        b = self.buf
+        ms = read_s * 1000.0
+        b[_SEQ] += 1  # odd: writing
+        b[_GYRO] = gyro
+        b[_ACC] = acc
+        b[_T_SAMPLE] = time.monotonic()
+        b[_READ_MS] = ms
+        b[_READ_MS_AVG] = ms if b[_SAMPLES] == 0 else 0.98 * b[_READ_MS_AVG] + 0.02 * ms
+        b[_READ_MS_MAX] = max(b[_READ_MS_MAX], ms)
+        b[_SAMPLES] += 1
+        b[_SEQ] += 1  # even: consistent
+
+
+def _read_loop(dev, period, stats, alive=lambda: True, on_recover=None):
+    """Poll the chip every `period` s and publish each good sample."""
+    failures = 0
+    while alive():
+        s = time.monotonic()
+        try:
+            gyro, accelero = dev.read()
+            if gyro.shape != (3,) or accelero.shape != (3,):
+                raise ValueError("incomplete reading")
+            if not (np.all(np.isfinite(gyro)) and np.all(np.isfinite(accelero))):
+                raise ValueError("non-finite reading")
+            failures = 0
+        except Exception as e:
+            print("[IMU]:", e, flush=True)
+            stats.buf[_ERRORS] += 1
+            failures += 1
+            if failures >= 20:
+                try:
+                    dev.recover()
+                    stats.buf[_RECOVERS] += 1
+                    if on_recover:
+                        on_recover()
+                except Exception as e2:
+                    print("[IMU] recover failed:", e2, flush=True)
+                failures = 0
+            time.sleep(0.005)
+            continue
+        took = time.monotonic() - s
+        stats.sample(gyro, accelero, took)
+        time.sleep(max(0.0, period - took))
+
+
+def _worker_main(shm_name, sampling_freq, upside_down, parent_pid):
+    """Entry point of the IMU process (python raw_imu.py --worker ...)."""
+    from multiprocessing import shared_memory
+
+    # Ctrl-C goes to the whole process group; the parent shuts us down.
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    try:  # die with the parent even if it is killed hard
+        import ctypes
+
+        ctypes.CDLL("libc.so.6").prctl(1, signal.SIGTERM)  # PR_SET_PDEATHSIG
+    except Exception:
+        pass
+
+    try:
+        shm = shared_memory.SharedMemory(name=shm_name, track=False)
+    except TypeError:  # Python < 3.13
+        shm = shared_memory.SharedMemory(name=shm_name)
+    buf = np.ndarray((_SLOTS,), dtype=np.float64, buffer=shm.buf)
+
+    try:
+        imu_type, dev = _open_device(sampling_freq, upside_down, calibrate=False)
+    except BaseException as e:
+        print("[IMU] could not start:", repr(e), flush=True)
+        buf[_STATUS] = _STATUS_FAILED
+        return 1
+    buf[_STATUS] = _STATUS_BNO085 if imu_type == "bno085" else _STATUS_BNO055
+
+    # Poll at twice the control rate so the sample handed over is never
+    # more than about half a control period old.
+    period = 1.0 / (2 * max(1, sampling_freq))
+    try:
+        _read_loop(dev, period, _Stats(buf), alive=lambda: os.getppid() == parent_pid)
+    finally:
+        del buf
+        shm.close()
+    return 0
+
+
 class Imu:
     def __init__(
-        self, sampling_freq, user_pitch_bias=0, calibrate=False, upside_down=True
+        self,
+        sampling_freq,
+        user_pitch_bias=0,
+        calibrate=False,
+        upside_down=True,
+        mode=None,
     ):
         self.sampling_freq = sampling_freq
         self.calibrate = calibrate
-
-        # Bus speed on a Pi comes from dtparam=i2c_arm_baudrate, not from here.
-        i2c = busio.I2C(board.SCL, board.SDA)
-        self.imu_type = _detect_imu_type(i2c)
-        if self.imu_type == "bno085":
-            self.dev = _BNO085(i2c, upside_down, calibrate, sampling_freq)
-        else:
-            self.dev = _BNO055(i2c, upside_down, calibrate)
-        # Kept for any external code that reached into imu.imu
-        self.imu = self.dev.imu
+        self.upside_down = upside_down
+        self.mode = (mode or os.environ.get("DUCK_IMU_MODE", "process")).strip().lower()
+        if calibrate:
+            self.mode = "thread"
+        if self.mode not in ("process", "thread"):
+            raise ValueError("DUCK_IMU_MODE must be 'process' or 'thread'")
 
         self.x_offset = 0
-
-        # self.tare_x()
-
+        # The axis remap in use for a BNO085 (the BNO055 remaps on chip).
+        self.remap = _remap_from_env(REMAP_UPSIDE_DOWN if upside_down else REMAP_UPRIGHT)
         self.last_imu_data = {
-            "gyro": [0, 0, 0],
-            "accelero": [0, 0, 0],
+            "gyro": np.zeros(3),
+            "accelero": np.zeros(3),
         }
-        self.imu_queue = Queue(maxsize=1)
-        Thread(target=self.imu_worker, daemon=True).start()
+        self._last_seq = -1
+        self._stale_warned_at = 0.0
 
+        if self.mode == "process":
+            self._start_process()
+        else:
+            self._start_thread()
+        # Wait for the first sample so get_data() never hands out zeros.
+        deadline = time.monotonic() + 5
+        while self._buf[_SAMPLES] == 0 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        print(f"[IMU] {self.imu_type} read in a separate {self.mode}")
+
+    # ---- thread mode (old behaviour) -------------------------------------
+    def _start_thread(self):
+        from threading import Thread
+
+        self.imu_type, self.dev = _open_device(
+            self.sampling_freq, self.upside_down, self.calibrate
+        )
+        # Kept for any external code that reached into imu.imu
+        self.imu = self.dev.imu
+        self._buf = np.zeros(_SLOTS)
+
+        def on_recover():
+            self.imu = self.dev.imu
+
+        period = 1.0 / max(1, self.sampling_freq)
+        Thread(
+            target=_read_loop,
+            args=(self.dev, period, _Stats(self._buf)),
+            kwargs={"on_recover": on_recover},
+            daemon=True,
+        ).start()
+
+    # ---- process mode -----------------------------------------------------
+    def _start_process(self):
+        import atexit
+        from multiprocessing import shared_memory
+
+        self.dev = None
+        self.imu = None
+        self._shm = shared_memory.SharedMemory(create=True, size=_SLOTS * 8)
+        self._buf = np.ndarray((_SLOTS,), dtype=np.float64, buffer=self._shm.buf)
+        self._buf[:] = 0
+        # -P: don't put this file's folder (imu.py, camera.py, ...) on sys.path
+        flags = ["-P"] if sys.version_info >= (3, 11) else []
+        cmd = [
+            sys.executable,
+            *flags,
+            os.path.abspath(__file__),
+            "--worker",
+            self._shm.name,
+            str(self.sampling_freq),
+            "1" if self.upside_down else "0",
+            str(os.getpid()),
+        ]
+        self._proc = subprocess.Popen(cmd)
+        atexit.register(self.close)
+
+        deadline = time.monotonic() + 30
+        while self._buf[_STATUS] == _STATUS_STARTING:
+            if self._proc.poll() is not None or time.monotonic() > deadline:
+                break
+            time.sleep(0.05)
+        status = self._buf[_STATUS]
+        if status == _STATUS_BNO085:
+            self.imu_type = "bno085"
+        elif status == _STATUS_BNO055:
+            self.imu_type = "bno055"
+        else:
+            self.close()
+            raise RuntimeError(
+                "[IMU] the IMU process failed to start (see the [IMU] lines above). "
+                "DUCK_IMU_MODE=thread runs it in-process instead."
+            )
+
+    def close(self):
+        proc = getattr(self, "_proc", None)
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=2)
+            except Exception:
+                proc.kill()
+        shm = getattr(self, "_shm", None)
+        if shm is not None:
+            self._shm = None
+            self._buf = self._buf.copy()  # keep the last sample and stats
+            try:
+                shm.close()
+                shm.unlink()
+            except Exception:
+                pass
+
+    # ---- public API -------------------------------------------------------
     def tare_x(self):
         print("Taring x ...")
         x_values = []
         num_values = 100
-        ok = False
-        while not ok:
-            x_values.append(self.dev.read()[1][0])
+        while True:
+            x_values.append(self.get_data()["accelero"][0] + self.x_offset)
             x_values = x_values[-num_values:]
             if len(x_values) == num_values:
-                mean = np.mean(x_values)
                 std = np.std(x_values)
                 if std < 0.05:
-                    ok = True
-                    self.x_offset = mean
+                    self.x_offset = np.mean(x_values)
                     print("Tare x done")
-                else:
-                    print(std)
+                    return
+                print(std)
             time.sleep(0.01)
 
-    def imu_worker(self):
-        failures = 0
-        while True:
-            s = time.time()
-            try:
-                gyro, accelero = self.dev.read()
-                if gyro.shape != (3,) or accelero.shape != (3,):
-                    raise ValueError("incomplete reading")
-                if not (np.all(np.isfinite(gyro)) and np.all(np.isfinite(accelero))):
-                    raise ValueError("non-finite reading")
-                failures = 0
-            except Exception as e:
-                print("[IMU]:", e)
-                failures += 1
-                if failures >= 20:
-                    try:
-                        self.dev.recover()
-                        self.imu = self.dev.imu
-                    except Exception as e2:
-                        print("[IMU] recover failed:", e2)
-                    failures = 0
-                time.sleep(0.005)
-                continue
-
-            accelero[0] -= self.x_offset
-
-            data = {
-                "gyro": gyro,
-                "accelero": accelero,
-            }
-
-            # Keep only the freshest sample (Queue(maxsize=1))
-            if self.imu_queue.full():
-                try:
-                    self.imu_queue.get_nowait()
-                except Exception:
-                    pass
-            self.imu_queue.put(data)
-            took = time.time() - s
-            time.sleep(max(0, 1 / self.sampling_freq - took))
-
     def get_data(self):
-        try:
-            self.last_imu_data = self.imu_queue.get(False)  # non blocking
-        except Exception:
-            pass
-
+        """Newest sample, never blocks. Same dict as the upstream raw_imu."""
+        b = self._buf
+        for _ in range(3):  # seqlock read: retry if the worker was mid-write
+            seq = b[_SEQ]
+            gyro = b[_GYRO].copy()
+            acc = b[_ACC].copy()
+            if seq == b[_SEQ] and int(seq) % 2 == 0:
+                break
+        else:
+            return self.last_imu_data
+        if seq == self._last_seq or b[_SAMPLES] == 0:
+            self._check_stale()
+            return self.last_imu_data
+        self._last_seq = seq
+        acc[0] -= self.x_offset
+        self.last_imu_data = {"gyro": gyro, "accelero": acc}
         return self.last_imu_data
+
+    def _check_stale(self):
+        age = self.sample_age()
+        now = time.monotonic()
+        if age > 0.25 and now - self._stale_warned_at > 2:
+            self._stale_warned_at = now
+            dead = self.mode == "process" and self._proc.poll() is not None
+            print(
+                f"[IMU] no new sample for {age:.2f} s"
+                + (" (IMU process has exited)" if dead else ""),
+                flush=True,
+            )
+
+    def sample_age(self):
+        """Seconds since the newest sample was read from the chip."""
+        t = self._buf[_T_SAMPLE]
+        return float("inf") if t == 0 else time.monotonic() - t
+
+    def stats(self):
+        """Read timings of the IMU worker, for profiling."""
+        b = self._buf
+        return {
+            "mode": self.mode,
+            "samples": int(b[_SAMPLES]),
+            "read_ms_last": float(b[_READ_MS]),
+            "read_ms_avg": float(b[_READ_MS_AVG]),
+            "read_ms_max": float(b[_READ_MS_MAX]),
+            "errors": int(b[_ERRORS]),
+            "recovers": int(b[_RECOVERS]),
+            "sample_age_ms": float(self.sample_age() * 1000),
+        }
 
 
 if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "--worker":
+        _, _, name, freq, upside, ppid = sys.argv
+        sys.exit(_worker_main(name, int(float(freq)), upside == "1", int(ppid)))
+
     imu = Imu(50, upside_down=False)
     print("IMU type:", imu.imu_type)
+    i = 0
     while True:
         data = imu.get_data()
         print("gyro", np.around(data["gyro"], 3))
         print("accelero", np.around(data["accelero"], 3))
+        i += 1
+        if i % 25 == 0:
+            print(imu.stats())
         print("---")
         time.sleep(1 / 25)

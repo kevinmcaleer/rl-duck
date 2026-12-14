@@ -39,6 +39,15 @@ Open_Duck_Playground, which the policy was trained on.
   line that fixes it, with no code edits.
 * **Rate.** Reports are requested at the control rate (50 Hz). The worker
   always hands over the newest sample.
+* **Own process.** The chip is read in a separate Python process
+  (`DUCK_IMU_MODE=process`, the default) that writes the newest sample into
+  shared memory. `adafruit_bno08x` is pure Python and busy, and from a
+  thread it fights the control loop for the GIL: every time the loop comes
+  back from a servo read, an ONNX run or a sleep it can wait up to 5 ms for
+  the lock, which adds up to tens of ms per step on a Pi Zero 2 W. In its own
+  process it runs on another core and `get_data()` takes microseconds.
+  `DUCK_IMU_MODE=thread` brings back the old behaviour. Both reports are
+  parsed in one pass per poll, and the worker polls at twice the control rate.
 * **Robustness.** The BNO08x over I2C on a Pi sometimes drops packets. Errors
   are logged and after 20 in a row the chip is reset and its reports turned
   back on.
@@ -80,6 +89,25 @@ python scripts/check_imu.py                           # guided frame check
 and a turn to the left, and checks gravity and rotation show up on the right
 axes. Upright and still you should see `accelero` about `[0, 0, 9.8]` and
 `gyro` near zero.
+
+## Find where the loop time goes
+
+`time_walk.py` runs `v2_rl_walk_mujoco.py` unchanged, with the same
+arguments, and every 5 s prints the time per step of the IMU read, the servo
+position and velocity reads, the foot switches, the ONNX policy and the servo
+write, plus how long the IMU worker takes to read the chip.
+
+```bash
+cd ~/Open_Duck_Mini_Runtime/scripts
+python time_walk.py --onnx_model_path ~/BEST_WALK_ONNX_2.onnx
+DUCK_IMU_MODE=thread python time_walk.py --onnx_model_path ~/BEST_WALK_ONNX_2.onnx   # old way, to compare
+```
+
+The `step` row must stay under 20 ms for 50 Hz. If `servo_pos` plus
+`servo_vel` is most of it, the serial bus is the limit, not the IMU.
+
+Also worth setting on the Pi: the `performance` CPU governor
+(`echo performance | sudo tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor`).
 
 ## Undo
 

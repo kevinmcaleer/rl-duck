@@ -121,7 +121,7 @@ def main():
     if imu.imu_type != "bno085":
         print("This is a BNO055: fix it with imu_upside_down in ~/duck_config.json or the axis_remap in raw_imu.py.")
         return
-    current = imu.dev.remap
+    current = imu.remap
     new = fix @ current
     flat = ",".join(str(int(v)) for v in new.flatten())
     print("Add this before running the walk script (or to ~/.bashrc):")
