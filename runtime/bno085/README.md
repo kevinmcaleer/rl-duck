@@ -48,6 +48,11 @@ Open_Duck_Playground, which the policy was trained on.
   process it runs on another core and `get_data()` takes microseconds.
   `DUCK_IMU_MODE=thread` brings back the old behaviour. Both reports are
   parsed in one pass per poll, and the worker polls at twice the control rate.
+* **`--pitch_bias` works.** The upstream `raw_imu` takes `user_pitch_bias`
+  but ignores it, so `--pitch_bias` did nothing. Here it tilts the reported
+  frame about the body y axis: a positive value (degrees) makes the duck
+  think it leans back, so the policy leans it forward. Duck tips backwards:
+  try `--pitch_bias 2` to `5`. Tips forwards: negative.
 * **Robustness.** The BNO08x over I2C on a Pi sometimes drops packets. Errors
   are logged and after 20 in a row the chip is reset and its reports turned
   back on.
