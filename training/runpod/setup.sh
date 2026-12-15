@@ -36,7 +36,7 @@ $SUDO apt-get update -qq
 $SUDO apt-get install -y -qq git git-lfs build-essential tmux libgl1 libegl1 libosmesa6 >/dev/null
 
 echo "== 3/5 uv"
-if ! command -v uv >/dev/null; then
+if ! command -v uv >/dev/null && [ ! -x "$HOME/.local/bin/uv" ]; then
   curl -LsSf https://astral.sh/uv/install.sh | sh
 fi
 export PATH="$HOME/.local/bin:$PATH"
@@ -57,6 +57,14 @@ else
   git clone "$PLAYGROUND_REPO" "$PLAYGROUND_DIR"
 fi
 cd "$PLAYGROUND_DIR"
+# Open_Duck_Playground has no lock file and unpinned dependencies. Resolve them as
+# of its last upstream commit (Aug 2025): MuJoCo 4.x dropped `mujoco.mjx`, which
+# the Playground imports, and newer mujoco_playground needs it too.
+PIN_DATE="${PIN_DATE:-2025-08-06T00:00:00Z}"
+if ! grep -q '^exclude-newer' pyproject.toml; then
+  printf '\n[tool.uv]\nexclude-newer = "%s"\n' "$PIN_DATE" >> pyproject.toml
+  rm -f uv.lock
+fi
 uv sync
 
 echo "== 5/5 JAX sees the GPU?"
@@ -64,6 +72,7 @@ export MUJOCO_GL=egl
 uv run python - <<'PY'
 import sys
 import jax
+from mujoco import mjx  # noqa: F401  (fails if MuJoCo is too new for the Playground)
 devices = jax.devices()
 print("JAX", jax.__version__, devices)
 if not any(d.platform == "gpu" for d in devices):
