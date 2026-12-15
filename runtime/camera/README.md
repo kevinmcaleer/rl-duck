@@ -1,0 +1,28 @@
+# Duck camera: flash the eyes and take a photo
+
+`duck_snap.py` blinks the duck's eye LEDs (GPIO24 left, GPIO23 right, the same
+pins `mini_bdx_runtime/eyes.py` uses), then takes a photo with `rpicam-still`
+and saves it as `~/pictures/duck_YYYYMMDD_HHMMSS_ffffff.jpg`.
+
+`setup_samba.sh` shares `~/pictures` over SMB so you can browse it from your computer.
+
+## On the Pi
+
+```bash
+cd ~/rl-duck && git pull
+workon open-duck_mini-runtime        # the runtime venv has Blinka for the eye pins
+
+python runtime/camera/duck_snap.py               # one photo
+python runtime/camera/duck_snap.py -n 5 -i 10    # five photos, 10 s apart
+python runtime/camera/duck_snap.py --eyes-on     # keep the eyes lit during the shot
+python runtime/camera/duck_snap.py -- --hflip --vflip   # extra rpicam-still options after --
+
+./runtime/camera/setup_samba.sh      # run as yourself, not with sudo; asks for a share password
+```
+
+Then connect to `smb://<hostname>.local/pictures` (Mac: Finder > Go > Connect to
+Server) or `\\<hostname>\pictures` (Windows), signing in as your Pi user with the
+password you set.
+
+Stop the walk script before taking photos: it holds the eye pins while it runs.
+If the camera isn't found, check `rpicam-hello --list-cameras`.
