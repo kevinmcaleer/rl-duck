@@ -390,6 +390,18 @@ class Imu:
             raise ValueError("DUCK_IMU_MODE must be 'process' or 'thread'")
 
         self.x_offset = 0
+        # --pitch_bias (degrees) from the walk script. The upstream raw_imu
+        # accepts it but ignores it. Here it tilts the reported frame about
+        # the body y axis: positive makes the duck believe it is leaning
+        # BACK by that much, so the policy leans it forward. Use a positive
+        # value if the duck tips backwards, negative if it tips forwards.
+        self.pitch_bias_deg = float(user_pitch_bias or 0)
+        b = np.deg2rad(self.pitch_bias_deg)
+        self._bias_rot = None
+        if b:
+            self._bias_rot = np.array(
+                [[np.cos(b), 0, np.sin(b)], [0, 1, 0], [-np.sin(b), 0, np.cos(b)]]
+            )
         # The axis remap in use for a BNO085 (the BNO055 remaps on chip).
         self.remap = _remap_from_env(REMAP_UPSIDE_DOWN if upside_down else REMAP_UPRIGHT)
         self.last_imu_data = {
@@ -407,7 +419,8 @@ class Imu:
         deadline = time.monotonic() + 5
         while self._buf[_SAMPLES] == 0 and time.monotonic() < deadline:
             time.sleep(0.01)
-        print(f"[IMU] {self.imu_type} read in a separate {self.mode}")
+        print(f"[IMU] {self.imu_type} read in a separate {self.mode}"
+              + (f", pitch bias {self.pitch_bias_deg:+.1f} deg" if self._bias_rot is not None else ""))
 
     # ---- thread mode (old behaviour) -------------------------------------
     def _start_thread(self):
@@ -524,6 +537,9 @@ class Imu:
             return self.last_imu_data
         self._last_seq = seq
         acc[0] -= self.x_offset
+        if self._bias_rot is not None:
+            gyro = self._bias_rot @ gyro
+            acc = self._bias_rot @ acc
         self.last_imu_data = {"gyro": gyro, "accelero": acc}
         return self.last_imu_data
 
