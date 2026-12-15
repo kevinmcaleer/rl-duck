@@ -53,6 +53,9 @@ Open_Duck_Playground, which the policy was trained on.
   frame about the body y axis: a positive value (degrees) makes the duck
   think it leans back, so the policy leans it forward. Duck tips backwards:
   try `--pitch_bias 2` to `5`. Tips forwards: negative.
+  While walking, **D-pad right/left** on the Xbox pad changes it by ±0.5°
+  live and prints the value to pass next time (`DUCK_PITCH_TRIM=0` turns
+  that off). D-pad up/down stay the runtime's phase frequency controls.
 * **Robustness.** The BNO08x over I2C on a Pi sometimes drops packets. Errors
   are logged and after 20 in a row the chip is reset and its reports turned
   back on.
