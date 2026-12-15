@@ -62,7 +62,8 @@ def rollout(env, onnx_path: Path, ducks: int, steps: int, command, seed: int):
     for _ in range(steps):
         state.info["command"] = cmd
         obs = np.asarray(state.obs["state"], dtype=np.float32)
-        action = sess.run(None, {in_name: obs})[0]
+        # The exported ONNX has a fixed batch size of 1 (as on the Pi).
+        action = np.concatenate([sess.run(None, {in_name: o[None]})[0] for o in obs])
         state = step(state, jp.asarray(action))
         frames.append(np.asarray(state.data.qpos))
     return np.stack(frames)
