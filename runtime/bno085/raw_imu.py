@@ -371,6 +371,56 @@ def _worker_main(shm_name, sampling_freq, upside_down, parent_pid):
     return 0
 
 
+PITCH_TRIM_STEP_DEG = 0.5
+
+
+def _hook_gamepad_pitch_trim(imu):
+    """D-pad right/left on the Xbox pad nudges the pitch bias +/- 0.5 deg live.
+
+    Only when the walk script has imported the runtime's XBoxController (it
+    does so before creating the Imu). The runtime already uses D-pad up/down,
+    A, B, X, Y, LB and the triggers; left/right are free. The hat is sampled
+    in the controller's own worker thread, next to its other pygame calls.
+    DUCK_PITCH_TRIM=0 turns this off.
+    """
+    if os.environ.get("DUCK_PITCH_TRIM", "1") == "0":
+        return
+    mod = sys.modules.get("mini_bdx_runtime.xbox_controller")
+    cls = getattr(mod, "XBoxController", None)
+    if cls is None or getattr(cls, "_pitch_trim_hooked", False):
+        if cls is not None:
+            cls._pitch_trim_imu = imu
+        return
+    cls._pitch_trim_hooked = True
+    cls._pitch_trim_imu = imu
+    orig_get_commands = cls.get_commands
+    orig_get_last = cls.get_last_command
+
+    def get_commands(self, *a, **k):
+        out = orig_get_commands(self, *a, **k)
+        try:
+            self._trim_hat_x = self.p1.get_hat(0)[0]
+        except Exception:
+            self._trim_hat_x = 0
+        return out
+
+    def get_last_command(self, *a, **k):
+        out = orig_get_last(self, *a, **k)
+        x = getattr(self, "_trim_hat_x", 0)
+        if x != getattr(self, "_trim_prev_x", 0) and x != 0:
+            target = cls._pitch_trim_imu
+            target.set_pitch_bias(target.pitch_bias_deg + x * PITCH_TRIM_STEP_DEG)
+            print(f"[IMU] pitch bias {target.pitch_bias_deg:+.1f} deg "
+                  f"(run with --pitch_bias {target.pitch_bias_deg:g} to keep it)", flush=True)
+        self._trim_prev_x = x
+        return out
+
+    cls.get_commands = get_commands
+    cls.get_last_command = get_last_command
+    print("[IMU] D-pad right/left trims pitch bias by "
+          f"+/-{PITCH_TRIM_STEP_DEG} deg (right = lean forward)")
+
+
 class Imu:
     def __init__(
         self,
@@ -395,13 +445,8 @@ class Imu:
         # the body y axis: positive makes the duck believe it is leaning
         # BACK by that much, so the policy leans it forward. Use a positive
         # value if the duck tips backwards, negative if it tips forwards.
-        self.pitch_bias_deg = float(user_pitch_bias or 0)
-        b = np.deg2rad(self.pitch_bias_deg)
         self._bias_rot = None
-        if b:
-            self._bias_rot = np.array(
-                [[np.cos(b), 0, np.sin(b)], [0, 1, 0], [-np.sin(b), 0, np.cos(b)]]
-            )
+        self.set_pitch_bias(user_pitch_bias or 0)
         # The axis remap in use for a BNO085 (the BNO055 remaps on chip).
         self.remap = _remap_from_env(REMAP_UPSIDE_DOWN if upside_down else REMAP_UPRIGHT)
         self.last_imu_data = {
@@ -421,6 +466,7 @@ class Imu:
             time.sleep(0.01)
         print(f"[IMU] {self.imu_type} read in a separate {self.mode}"
               + (f", pitch bias {self.pitch_bias_deg:+.1f} deg" if self._bias_rot is not None else ""))
+        _hook_gamepad_pitch_trim(self)
 
     # ---- thread mode (old behaviour) -------------------------------------
     def _start_thread(self):
@@ -542,6 +588,15 @@ class Imu:
             acc = self._bias_rot @ acc
         self.last_imu_data = {"gyro": gyro, "accelero": acc}
         return self.last_imu_data
+
+    def set_pitch_bias(self, deg):
+        """Change the pitch bias (degrees) live; see __init__ for the sign."""
+        self.pitch_bias_deg = float(deg)
+        b = np.deg2rad(self.pitch_bias_deg)
+        self._bias_rot = None if b == 0 else np.array(
+            [[np.cos(b), 0, np.sin(b)], [0, 1, 0], [-np.sin(b), 0, np.cos(b)]]
+        )
+        self._last_seq = -1  # apply to the next get_data()
 
     def _check_stale(self):
         age = self.sample_age()
