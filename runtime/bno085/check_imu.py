@@ -69,7 +69,7 @@ def main():
     imu = Imu(50, upside_down=cfg.imu_upside_down)
     print(f"IMU type: {imu.imu_type}, imu_upside_down={cfg.imu_upside_down}")
     time.sleep(0.5)
-    print(f"Fresh samples per second: {measure_rate(imu):.1f} (want close to 50)")
+    print(f"Fresh samples per second: {measure_rate(imu):.1f} (want 50 or more; the worker polls at 100 Hz)")
 
     if args.stream:
         while True:
@@ -79,11 +79,12 @@ def main():
 
     results = [
         pose(imu, "1/3  Stand the duck upright on a flat table.", "+z"),
-        pose(imu, "2/3  Tip the duck onto its BACK (beak pointing at the ceiling).", "-x"),
+        pose(imu, "2/3  Stand the duck on its TAIL end, beak pointing straight at the ceiling.", "+x"),
         pose(imu, "3/3  Lay the duck on its RIGHT side (left side facing the ceiling).", "+y"),
     ]
-    # Upright: up is +z. On its back: the body's -x points up, so gravity
-    # reaction reads on -x. On its right side: +y (left) points up.
+    # The accelerometer reads +g along whichever body axis points up.
+    # Upright: +z up. Beak at the ceiling: forward (+x) up. On its right
+    # side: left (+y) up.
 
     print("\nNow the gyro sign check. Stand the duck upright again.")
     input("Press Enter, then within 2 s turn the duck LEFT (anticlockwise seen from above) ...")
@@ -105,7 +106,7 @@ def main():
     up_z, back_x, side_y = (r[0] for r in results)
     print("\nFrame mismatch. Measured: upright->%s, on-back->%s, right-side->%s" % (up_z, back_x, side_y))
     meas = {}
-    for body_axis, sign, got in (("z", 1, up_z), ("x", -1, back_x), ("y", 1, side_y)):
+    for body_axis, sign, got in (("z", 1, up_z), ("x", 1, back_x), ("y", 1, side_y)):
         s = (1 if got[0] == "+" else -1) * sign
         meas[body_axis] = (s, "xyz".index(got[1]))
     rows = []
