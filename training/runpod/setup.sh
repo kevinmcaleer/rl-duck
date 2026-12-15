@@ -47,12 +47,12 @@ echo "== 4/5 Open_Duck_Playground and rl-duck"
 mkdir -p "$WORKDIR"
 RLDUCK_DIR="$WORKDIR/rl-duck"
 if [ -d "$RLDUCK_DIR/.git" ]; then
-  git -C "$RLDUCK_DIR" pull --ff-only
+  git -C "$RLDUCK_DIR" pull --ff-only || echo "rl-duck: not updated (local branch), carrying on"
 else
   git clone https://github.com/kevinmcaleer/rl-duck "$RLDUCK_DIR"
 fi
 if [ -d "$PLAYGROUND_DIR/.git" ]; then
-  git -C "$PLAYGROUND_DIR" pull --ff-only
+  git -C "$PLAYGROUND_DIR" pull --ff-only || echo "Playground: not updated (local edits), carrying on"
 else
   git clone "$PLAYGROUND_REPO" "$PLAYGROUND_DIR"
 fi
