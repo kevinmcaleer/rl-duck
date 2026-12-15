@@ -54,3 +54,15 @@ scp <file>.onnx bdx01:~/Open_Duck_Mini_Runtime/scripts/
 
 **Stop** the pod when a run finishes (GPU billing stops; the network volume
 costs a little per GB each month). **Terminate** it when you're done for good.
+
+## Duck-specific changes (milestone M1)
+
+`training/duck_changes/apply.py` edits the Playground clone for this duck:
+head commands applied in training (as the Pi does), trunk mass matched to the
+weighed robot (2.1846 kg), and wider COM and kp randomization. Apply once per
+clone, then train as usual:
+
+```bash
+python3 /workspace/rl-duck/training/duck_changes/apply.py /workspace/Open_Duck_Playground
+bash /workspace/rl-duck/training/runpod/train.sh walk_m1
+```
