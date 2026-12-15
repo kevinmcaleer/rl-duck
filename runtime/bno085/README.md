@@ -85,7 +85,7 @@ python mini_bdx_runtime/mini_bdx_runtime/raw_imu.py   # quick stream, Ctrl-C to 
 python scripts/check_imu.py                           # guided frame check
 ```
 
-`check_imu.py` asks for three poses (upright, on its back, on its right side)
+`check_imu.py` asks for three poses (upright, beak pointing up, on its right side)
 and a turn to the left, and checks gravity and rotation show up on the right
 axes. Upright and still you should see `accelero` about `[0, 0, 9.8]` and
 `gyro` near zero.
