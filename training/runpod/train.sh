@@ -15,6 +15,8 @@ PLAYGROUND_DIR="$WORKDIR/Open_Duck_Playground"
 export PATH="$HOME/.local/bin:$PATH"
 export UV_CACHE_DIR="$WORKDIR/.uv-cache"
 export MUJOCO_GL=egl
+# JAX must use its own pip CUDA libraries, not the image's (see setup.sh).
+unset LD_LIBRARY_PATH
 cd "$PLAYGROUND_DIR"
 
 if [ "${1:-}" = "--tensorboard" ]; then

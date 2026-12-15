@@ -69,6 +69,9 @@ uv sync
 
 echo "== 5/5 JAX sees the GPU?"
 export MUJOCO_GL=egl
+# The RunPod PyTorch image points LD_LIBRARY_PATH at its own CUDA, which stops
+# JAX loading the CUDA 12 libraries it installed ("Unable to load cuSPARSE").
+unset LD_LIBRARY_PATH
 uv run python - <<'PY'
 import sys
 import jax
@@ -85,6 +88,7 @@ cat >> "$HOME/.bashrc" <<RC
 export PATH="\$HOME/.local/bin:\$PATH"
 export UV_CACHE_DIR="$WORKDIR/.uv-cache"
 export MUJOCO_GL=egl
+unset LD_LIBRARY_PATH
 RC
 
 echo
