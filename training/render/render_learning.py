@@ -77,6 +77,13 @@ def build_crowd_model(scene_xml: Path, ducks: int, spacing: float):
         body = scene.worldbody.first_body()  # the duck's floating base
         while body is not None and body.name in ("", "floor"):
             body = scene.worldbody.next_body(body)
+        # The renderer allows at most 1000 materials, and every attached copy
+        # brings its own (~29 each). Bake each material's colour into its geoms.
+        colours = {m.name: list(m.rgba) for m in scene.materials}
+        for g in scene.geoms:
+            if g.material:
+                g.rgba = colours.get(g.material, list(g.rgba))
+                g.material = ""
         return body
 
     crowd = mujoco.MjSpec.from_file(str(scene_xml))
@@ -100,6 +107,10 @@ def build_crowd_model(scene_xml: Path, ducks: int, spacing: float):
         frame.attach_body(duck_body(), f"d{i}_", "")
         offsets.append((x, y))
 
+    # Drop any material copies the attaches brought along.
+    for m in list(crowd.materials):
+        if m.name.startswith("d") and "_" in m.name:
+            crowd.delete(m)
     crowd.option.disableflags |= mujoco.mjtDisableBit.mjDSBL_CONTACT
     crowd.visual.global_.offwidth = 1920
     crowd.visual.global_.offheight = 1080
