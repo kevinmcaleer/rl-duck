@@ -135,9 +135,12 @@ def main():
     atexit.register(lambda: times["step"] and table("final"))
     mode = os.environ.get("DUCK_IMU_MODE", "process")
     print(f"[time_walk] timing {WALK_PATH} with DUCK_IMU_MODE={mode}", flush=True)
+    # The walk script has to run from scripts/ (it loads ./polynomial_coefficients.pkl),
+    # so turn file arguments given relative to where you ran this into absolute paths.
+    args = [os.path.abspath(a) if os.path.exists(a) else a for a in sys.argv[1:]]
     os.chdir(SCRIPTS)
     sys.path.insert(0, SCRIPTS)
-    sys.argv = [WALK_PATH] + sys.argv[1:]
+    sys.argv = [WALK_PATH] + args
     runpy.run_path(WALK_PATH, run_name="__main__")
 
 
