@@ -27,6 +27,30 @@ import onnxruntime as ort
 
 from playground.open_duck_mini_v2 import constants, joystick
 
+# Command over a stage for the posture env: (start fraction, command).
+POSTURE_SCHEDULE = [
+    (0.0, [0, 0, 0, 0, 0, 0, 0]),  # home
+    (0.2, [-1, 0, 0, 0, 0, 0, 0]),  # crouch
+    (0.4, [1, 0, 0, 0, 0, 0, 0]),  # stand tall
+    (0.6, [1, 0, 0, 0.8, -0.5, 0, 0]),  # tall, neck forward, head level
+    (0.8, [-1, 0, 0, -0.3, 0.3, 0.8, 0]),  # crouch, neck back, look aside
+]
+
+
+def make_env(name, task):
+    if name == "posture":
+        from playground.open_duck_mini_v2 import posture
+        return posture.Posture(task=task)
+    return joystick.Joystick(task=task)
+
+
+def command_at(schedule, frac):
+    cmd = schedule[0][1]
+    for start, c in schedule:
+        if frac >= start:
+            cmd = c
+    return cmd
+
 
 def pick_checkpoints(run: Path, stages: int) -> list[tuple[int, Path]]:
     found = []
@@ -44,7 +68,7 @@ def pick_checkpoints(run: Path, stages: int) -> list[tuple[int, Path]]:
     return [found[i] for i in idx]
 
 
-def rollout(env, onnx_path: Path, ducks: int, steps: int, command, seed: int):
+def rollout(env, onnx_path: Path, ducks: int, steps: int, command, seed: int, schedule=None):
     """Returns base+joint qpos for every duck and step: (steps, ducks, nq)."""
     sess = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
     in_name = sess.get_inputs()[0].name
@@ -56,10 +80,10 @@ def rollout(env, onnx_path: Path, ducks: int, steps: int, command, seed: int):
     # Face every duck the same way (the env randomizes yaw), so the crowd reads.
     qpos = state.data.qpos.at[:, 3:7].set(jp.array([1.0, 0.0, 0.0, 0.0]))
     state = state.replace(data=state.data.replace(qpos=qpos))
-    cmd = jp.broadcast_to(jp.asarray(command, dtype=jp.float32), (ducks, 7))
-
     frames = []
-    for _ in range(steps):
+    for t in range(steps):
+        c = command_at(schedule, t / steps) if schedule else command
+        cmd = jp.broadcast_to(jp.asarray(c, dtype=jp.float32), (ducks, 7))
         state.info["command"] = cmd
         obs = np.asarray(state.obs["state"], dtype=np.float32)
         # The exported ONNX has a fixed batch size of 1 (as on the Pi).
@@ -140,6 +164,7 @@ def main() -> None:
     p.add_argument("--run", type=Path, required=True)
     p.add_argument("--label", default="Learning to walk")
     p.add_argument("--task", default="flat_terrain_backlash")
+    p.add_argument("--env", default="joystick", choices=["joystick", "posture"])
     p.add_argument("--ducks", type=int, default=144)
     p.add_argument("--stages", type=int, default=6)
     p.add_argument("--seconds", type=float, default=6.0)
@@ -151,7 +176,8 @@ def main() -> None:
     p.add_argument("--frames-only", action="store_true")
     args = p.parse_args()
 
-    env = joystick.Joystick(task=args.task)
+    env = make_env(args.env, args.task)
+    schedule = POSTURE_SCHEDULE if args.env == "posture" else None
     steps = int(args.seconds / env.dt)
     ckpts = pick_checkpoints(args.run, args.stages)
     print("Stages:", [s for s, _ in ckpts])
@@ -159,7 +185,7 @@ def main() -> None:
     rollouts = []
     for i, (s, f) in enumerate(ckpts):
         print(f"Rollout {s:,} steps: {f.name}")
-        rollouts.append((s, rollout(env, f, args.ducks, steps, args.command, seed=i)))
+        rollouts.append((s, rollout(env, f, args.ducks, steps, args.command, seed=i, schedule=schedule)))
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
     if args.frames_only:
