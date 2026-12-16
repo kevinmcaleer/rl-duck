@@ -11,6 +11,7 @@ Usage:
     python duck_snap.py                 # one photo
     python duck_snap.py -n 5 -i 10      # five photos, 10 s apart
     python duck_snap.py --no-flash      # photo only
+    python duck_snap.py -r 0            # don't rotate (default turns it 90 deg clockwise)
 Stop the walk script first: it owns the eye pins while it runs.
 """
 import argparse
@@ -92,6 +93,28 @@ def take_photo(cmd, out_dir, width, height, warmup_ms, extra):
     return path
 
 
+def rotate_photo(path, degrees_cw):
+    """Rotate the saved JPEG clockwise (rpicam-still itself only does 0 or 180)."""
+    degrees_cw %= 360
+    if degrees_cw == 0:
+        return
+    try:
+        from PIL import Image
+    except ImportError:
+        if shutil.which("convert"):
+            subprocess.run(["convert", str(path), "-rotate", str(degrees_cw), str(path)], check=True)
+            return
+        print("!! Can't rotate: install Pillow (pip install pillow) or ImageMagick.", file=sys.stderr)
+        return
+    with Image.open(path) as img:
+        exif = img.info.get("exif")
+        rotated = img.rotate(-degrees_cw, expand=True)  # PIL rotates anticlockwise
+        kwargs = {"quality": 95}
+        if exif:
+            kwargs["exif"] = exif
+        rotated.save(path, **kwargs)
+
+
 def main():
     ap = argparse.ArgumentParser(description="Flash the duck's eyes and take a picture.")
     ap.add_argument("-d", "--dir", default=str(Path.home() / "pictures"), help="where to save (default ~/pictures)")
@@ -102,6 +125,8 @@ def main():
     ap.add_argument("--eyes-on", action="store_true", help="keep the eyes lit while the photo is taken")
     ap.add_argument("--width", type=int, default=0, help="image width (default: sensor full size)")
     ap.add_argument("--height", type=int, default=0, help="image height")
+    ap.add_argument("-r", "--rotate", type=int, default=90,
+                    help="rotate the photo clockwise by this many degrees (default 90, 0 = none)")
     ap.add_argument("--warmup", type=int, default=1000, help="ms for auto exposure to settle (default 1000)")
     ap.add_argument("extra", nargs="*", help="extra rpicam-still args after --, e.g. -- --hflip --vflip")
     a = ap.parse_args()
@@ -124,6 +149,7 @@ def main():
             finally:
                 if eyes and eyes.ok:
                     eyes.set(False)
+            rotate_photo(path, a.rotate)
             if eyes and eyes.ok:
                 eyes.flash(1, 0.1)  # quick wink to say "done"
             print(f"Saved {path}")
