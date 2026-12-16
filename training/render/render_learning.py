@@ -82,8 +82,10 @@ def rollout(env, onnx_path: Path, ducks: int, steps: int, command, seed: int, sc
     state = reset(jax.random.split(jax.random.PRNGKey(seed), ducks))
 
     # Face every duck the same way (the env randomizes yaw), so the crowd reads.
-    qpos = state.data.qpos.at[:, 3:7].set(jp.array([1.0, 0.0, 0.0, 0.0]))
-    state = state.replace(data=state.data.replace(qpos=qpos))
+    # Not for get-up, whose start states are fallen over on purpose.
+    if not hasattr(env, "_bank"):
+        qpos = state.data.qpos.at[:, 3:7].set(jp.array([1.0, 0.0, 0.0, 0.0]))
+        state = state.replace(data=state.data.replace(qpos=qpos))
     frames = []
     for t in range(steps):
         c = command_at(schedule, t / steps) if schedule else command
