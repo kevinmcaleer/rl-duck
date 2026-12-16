@@ -180,6 +180,8 @@ def main() -> None:
     p.add_argument("--height", type=int, default=1080)
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--frames-only", action="store_true")
+    p.add_argument("--resumed-from", default="",
+                   help="for a run that continued another, e.g. 'walk_m1'")
     args = p.parse_args()
 
     env = make_env(args.env, args.task)
@@ -218,7 +220,10 @@ def main() -> None:
     total = sum(len(q) for _, q in rollouts)
     t = 0
     for s, q in rollouts:
-        sub = "untrained (random policy)" if s == 0 else f"after {s / 1e6:.0f} million steps"
+        if args.resumed_from:
+            sub = f"{args.resumed_from}, then {s / 1e6:.0f} million more steps"
+        else:
+            sub = "untrained (random policy)" if s == 0 else f"after {s / 1e6:.0f} million steps"
         for k in range(len(q)):
             full = q[k].copy()
             full[:, 0] += offsets[:, 0]
