@@ -171,9 +171,9 @@ def make_start_bank(m: mujoco.MjModel, cfg) -> tuple[np.ndarray, np.ndarray]:
         kind = i % len(START_KINDS)
         q = home.copy()
         joints = home[act_qadr] + rng.uniform(-0.6, 0.6, len(act_qadr))
-        if kind == 0:  # sitting: near the sit pose, leaning back
+        if kind == 0:  # sitting: near the sit pose, upright to leaning back
             joints[leg_idx] = sit_legs + rng.uniform(-0.2, 0.2, len(leg_idx))
-            tilt = _axis_quat([0, 1, 0], -rng.uniform(0.6, 1.1))
+            tilt = _axis_quat([0, 1, 0], -rng.uniform(0.0, 1.1))
         elif kind == 1:  # face down
             tilt = _axis_quat([0, 1, 0], rng.uniform(1.2, 1.9))
         elif kind == 2:  # on its back
