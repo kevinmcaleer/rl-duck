@@ -37,3 +37,11 @@ uv run python /workspace/rl-duck/training/render/render_learning.py \
   --label "Learning to sit" --ducks 64 --seconds 6 --command 0 0 0 0 0 0 0 \
   --out /workspace/videos/sit_m3.mp4
 ```
+
+## Results (sit_m3, 2026-12-16)
+
+Training plateaued by 85M steps; stopped at 150M. In sim the policy sits on its
+bottom 100% of the time with the soles facing forward (0.91), and never puts
+its head on the floor. It chose to sit upright (lean about 0 degrees) rather
+than lean back 49 degrees as the reward hinted, which is steadier and makes
+getting up easier.

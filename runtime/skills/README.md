@@ -8,7 +8,7 @@ Only `--walk` is required; each other skill is there when you pass its ONNX.
 cd ~/Open_Duck_Mini_Runtime/scripts
 python ~/rl-duck/runtime/skills/skills.py \
     --walk ~/walk_m1.onnx --posture ~/posture_m2.onnx \
-    --sit ~/sit_m3.onnx --getup ~/getup_m4.onnx -p 32 --cutoff_frequency 40
+    --sit ~/sit_m3.onnx --getup ~/getup_m4b.onnx -p 32 --cutoff_frequency 40
 ```
 
 It needs the gamepad fix from `runtime/gamepad`, which adds neck control on the

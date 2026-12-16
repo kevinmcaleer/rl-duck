@@ -5,7 +5,7 @@ Skills: walk, posture (crouch / stand tall with neck and head), sit, get up.
     cd ~/Open_Duck_Mini_Runtime/scripts
     python ~/rl-duck/runtime/skills/skills.py \
         --walk ~/walk_m1.onnx --posture ~/posture_m2.onnx \
-        --sit ~/sit_m3.onnx --getup ~/getup_m4.onnx -p 32 --cutoff_frequency 40
+        --sit ~/sit_m3.onnx --getup ~/getup_m4b.onnx -p 32 --cutoff_frequency 40
 
 Controls
     RB            switch walk <-> posture (the duck pauses for a moment)

@@ -21,14 +21,30 @@ first. The per-start-kind results show whether it learned that.
 ```
 cd /workspace/Open_Duck_Playground
 uv run python /workspace/rl-duck/training/getup/install.py .
-bash /workspace/rl-duck/training/runpod/train.sh getup_m4 getup flat_terrain_backlash_body 300000000
+bash /workspace/rl-duck/training/runpod/train.sh getup_m4b getup flat_terrain_backlash_body 300000000
 ```
 
 ## Video
 
 ```
 uv run python /workspace/rl-duck/training/render/render_learning.py \
-  --run /workspace/checkpoints/getup_m4 --env getup --task flat_terrain_backlash_body \
+  --run /workspace/checkpoints/getup_m4b --env getup --task flat_terrain_backlash_body \
   --label "Learning to get up" --ducks 64 --seconds 8 --command 0 0 0 0 0 0 0 \
   --out /workspace/videos/getup_m4.mp4
 ```
+
+## Results (getup_m4b, 2026-12-16)
+
+The first run (all rewards gated on being upright) barely learned. With dense
+uprightness and centre-of-mass rewards, at 236M steps, standing after 8 s in sim:
+
+| Start | Standing |
+|---|---|
+| Face down | 100% |
+| On a side | 100% |
+| Crouched, wobbly | 67% |
+| Sitting (bank) | 38% |
+| On its back | 6% |
+| After the sit policy (sit_m3) | 84% |
+
+Getting up from the back is still out of reach: it needs a roll-over move.
