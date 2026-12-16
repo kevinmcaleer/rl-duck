@@ -2,12 +2,13 @@
 
 `getup.py` builds on the sit env and its body-collision model. When the env is
 built it makes a bank of 512 resting start states on the CPU: the duck is
-dropped sitting, face down, on its back or on a side, with random joints and
+dropped sitting, face down, on its back, on a side or crouched and wobbly, with random joints and
 heading, and left to settle for 2 s with its servos holding. Each episode
 starts from one of them, and the policy learns to stand back up in the
 walk's home pose.
 
-Rewards: trunk upright, trunk height (only while upright), joints near home,
+Rewards: how far the trunk points up and how high the centre of mass is (both
+dense, so a duck lying flat still learns),  joints near home,
 a bonus for standing (upright, tall, both feet down), feet on the floor, and
 small penalties for torque, jerky actions and, once standing, moving about.
 No fall termination, 8 s episodes, action scale 1.0.

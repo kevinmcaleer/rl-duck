@@ -27,7 +27,7 @@ from playground.common.rewards import cost_action_rate, cost_torques
 
 from . import sit
 
-START_KINDS = ["sitting", "face_down", "on_back", "on_side"]
+START_KINDS = ["sitting", "face_down", "on_back", "on_side", "crouched"]
 
 
 def default_config() -> config_dict.ConfigDict:
@@ -38,14 +38,14 @@ def default_config() -> config_dict.ConfigDict:
     cfg.settle_seconds = 2.0
     cfg.reward_config = config_dict.create(
         scales=config_dict.create(
-            upright=4.0,
-            height=4.0,
+            upright=3.0,
+            com_height=4.0,
             pose=2.0,
             standing=4.0,
             feet_down=1.0,
             still=-0.5,
             torques=-1.0e-3,
-            action_rate=-0.1,
+            action_rate=-0.05,
             joint_vel=-1.0e-3,
         ),
         upright_sigma=0.2,
@@ -70,6 +70,8 @@ class GetUp(sit.Sit):
         d.qpos[:] = m.keyframe("home").qpos
         mujoco.mj_kinematics(m, d)
         self._home_z = float(d.xpos[self._torso_body_id][2])
+        mujoco.mj_comPos(m, d)
+        self._home_com_z = float(d.subtree_com[self._torso_body_id][2])
         bank, kinds = make_start_bank(m, self._config)
         self._bank = jp.array(bank)
         self._bank_kind = jp.array(kinds)
@@ -104,6 +106,10 @@ class GetUp(sit.Sit):
             -jp.sum(jp.square(z_axis[:2])) / self._config.reward_config.upright_sigma
         ) * (z_axis[2] > 0)
 
+    def com_frac(self, data: mjx.Data) -> jax.Array:
+        """Centre of mass height as a fraction of standing: rises on the way up."""
+        return jp.clip(data.subtree_com[self._torso_body_id][2] / self._home_com_z, 0.0, 1.0)
+
     def height_frac(self, data: mjx.Data) -> jax.Array:
         return jp.clip(data.xpos[self._torso_body_id][2] / self._home_z, 0.0, 1.0)
 
@@ -127,11 +133,14 @@ class GetUp(sit.Sit):
         pose = jp.exp(-jp.sum(jp.square(qpos - self._default_actuator)) / c.pose_sigma)
         standing = (up > 0.8) & (h > 0.92) & jp.all(contact)
         base_vel = data.qvel[self._floating_base_qvel_addr : self._floating_base_qvel_addr + 6]
+        z_axis = self.get_gravity(data)
         return {
-            "upright": up,
-            # The trunk origin sits ~0.15 m up when lying on the back too, so
-            # height only counts while upright.
-            "height": jp.square(h) * up,
+            # Dense terms first, so a duck lying flat still gets a gradient:
+            # how far the trunk points up (0 upside down .. 1 level) and how
+            # high the centre of mass is. (The trunk origin sits ~0.15 m up
+            # when lying on the back, so it is no good as a height signal.)
+            "upright": jp.square((z_axis[2] + 1.0) / 2.0),
+            "com_height": jp.square(self.com_frac(data)),
             "pose": pose * up,
             "standing": standing.astype(jp.float32),
             "feet_down": jp.mean(contact.astype(jp.float32)) * up,
@@ -178,8 +187,12 @@ def make_start_bank(m: mujoco.MjModel, cfg) -> tuple[np.ndarray, np.ndarray]:
             tilt = _axis_quat([0, 1, 0], rng.uniform(1.2, 1.9))
         elif kind == 2:  # on its back
             tilt = _axis_quat([0, 1, 0], -rng.uniform(1.2, 1.9))
-        else:  # on a side
+        elif kind == 3:  # on a side
             tilt = _axis_quat([1, 0, 0], rng.choice([-1, 1]) * rng.uniform(1.2, 1.9))
+        else:  # crouched and wobbly, nearly up: teaches the last part
+            joints = home[act_qadr] + rng.uniform(-0.3, 0.3, len(act_qadr))
+            axis = rng.normal(size=3)
+            tilt = _axis_quat(axis / np.linalg.norm(axis), rng.uniform(0.0, 0.5))
         joints = np.clip(joints, lo, hi)
         q[act_qadr] = joints
         yaw = _axis_quat([0, 0, 1], rng.uniform(-np.pi, np.pi))
