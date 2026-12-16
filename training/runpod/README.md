@@ -3,6 +3,8 @@
 Open_Duck_Playground trains with JAX on MuJoCo MJX, which needs an NVIDIA GPU
 with CUDA. These two scripts turn a fresh RunPod pod into a training box.
 
+No GPU? `training/mac` trains the same policy on a Mac's CPU (slower, but free).
+
 ## 1. Create the pod (in the RunPod web console)
 
 1. **Storage → Network Volume → New**: 50 GB, in a region that has RTX 4090s.
