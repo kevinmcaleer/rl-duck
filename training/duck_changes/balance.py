@@ -3,10 +3,11 @@
     python training/duck_changes/balance.py /workspace/Open_Duck_Playground
 
 Changes to the walk (joystick) env:
-1. Shoves come more often and harder: every 3-6 s (was 5-10), up to 1.5 m/s
-   (was 1.0).
-2. Each shove also kicks the trunk's pitch and roll rate (up to 2 rad/s pitch,
-   1 rad/s roll), so the policy practises catching itself when it starts to
+1. Shoves come more often: every 3-6 s (was 5-10), still up to 1.0 m/s.
+   (A first try at up to 1.5 m/s with 2 rad/s kicks was too hard: the policy
+   fell in over 90% of 20 s runs and learned nothing useful.)
+2. Each shove also kicks the trunk's pitch and roll rate (up to 1 rad/s pitch,
+   0.5 rad/s roll), so the policy practises catching itself when it starts to
    tip forwards or backwards, not only sideways.
 3. The foot switches the policy sees are wrong 5% of the time (each foot,
    each step), so one bad switch reading doesn't throw it off balance.
@@ -26,13 +27,13 @@ edit = runpy.run_path(str(Path(__file__).with_name("apply.py")))["edit"]
 def main(root: Path) -> None:
     joystick = root / "playground" / "open_duck_mini_v2" / "joystick.py"
 
-    print("1. Harder, more frequent shoves")
+    print("1. More frequent shoves")
     edit(
         joystick,
         "            interval_range=[5.0, 10.0],\n            magnitude_range=[0.1, 1.0],\n",
         f"            interval_range=[3.0, 6.0],  {MARK}\n"
-        "            magnitude_range=[0.1, 1.5],\n"
-        "            kick_roll_pitch=[1.0, 2.0],  # rad/s\n",
+        "            magnitude_range=[0.1, 1.0],\n"
+        "            kick_roll_pitch=[0.5, 1.0],  # rad/s\n",
     )
 
     print("2. Pitch and roll kicks with each shove")
