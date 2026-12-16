@@ -37,10 +37,14 @@ POSTURE_SCHEDULE = [
 ]
 
 
+ENV_CLASSES = {"posture": "Posture", "sit": "Sit", "getup": "GetUp"}
+
+
 def make_env(name, task):
-    if name == "posture":
-        from playground.open_duck_mini_v2 import posture
-        return posture.Posture(task=task)
+    if name in ENV_CLASSES:
+        import importlib
+        mod = importlib.import_module(f"playground.open_duck_mini_v2.{name}")
+        return getattr(mod, ENV_CLASSES[name])(task=task)
     return joystick.Joystick(task=task)
 
 
@@ -164,7 +168,7 @@ def main() -> None:
     p.add_argument("--run", type=Path, required=True)
     p.add_argument("--label", default="Learning to walk")
     p.add_argument("--task", default="flat_terrain_backlash")
-    p.add_argument("--env", default="joystick", choices=["joystick", "posture"])
+    p.add_argument("--env", default="joystick", choices=["joystick", *ENV_CLASSES])
     p.add_argument("--ducks", type=int, default=144)
     p.add_argument("--stages", type=int, default=6)
     p.add_argument("--seconds", type=float, default=6.0)
