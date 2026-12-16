@@ -29,6 +29,12 @@ the duck has tipped past about 66 degrees for half a second, it switches to
 the get-up policy. Once it has been upright for a second (and get-up has run
 for at least 2 s) it goes back to the skill it was in.
 
+**Roll-over** (with `--rollover` as well): the IMU tells which way up the
+duck landed. If its forward axis points up (accel x / |accel| above 0.7, so
+it is on its back) it runs the roll-over policy until it is on its front or
+side for half a second, then get-up. Face down or on a side, it goes straight
+to get-up. No button press is needed for any of this.
+
 The duck holds still for 0.3 s while it switches, and each policy starts with
 a fresh action history. Posture always starts at normal height.
 

@@ -18,7 +18,9 @@ Controls
     LB when sitting get up (needs --getup), then back to posture
     Auto get-up   with --getup, if the duck lies tilted more than ~65 degrees
                   for half a second while walking or in posture, it runs the
-                  get-up policy and then goes back to what it was doing
+                  get-up policy and then goes back to what it was doing.
+                  With --rollover too, if it landed on its back (IMU accel x
+                  pointing up) it rolls over first, then gets up
     A pause, B sound, X projector, triggers antennas, as before
 
 It reuses RLWalk from v2_rl_walk_mujoco.py for the hardware, the IMU, the
@@ -52,20 +54,31 @@ from v2_rl_walk_mujoco import HOME_DIR, RLWalk  # noqa: E402
 
 HEIGHT_RATE = 1.0  # height command units per second while the d-pad is held
 SWITCH_PAUSE = 0.3  # s of holding still when switching skill
-ACTION_SCALE = {"sit": 1.0, "getup": 1.0}  # others use --action_scale
+ACTION_SCALE = {"sit": 1.0, "getup": 1.0, "rollover": 1.0}  # others use --action_scale
 MAX_MOTOR_VELOCITY = 5.24  # rad/s, the training limit for posture, sit, get-up
 FALL_UPRIGHTNESS = 0.4  # accel z / |accel| below this counts as fallen (~66 deg)
 FALL_SECONDS = 0.5
+ON_BACK = 0.7  # accel x / |accel| above this: lying on its back (forward axis up)
+ROLLED = 0.3  # roll-over is done once below this for ROLLED_SECONDS
+ROLLED_SECONDS = 0.5
 UP_UPRIGHTNESS = 0.95  # get-up is done once above this ...
 UP_SECONDS = 1.0  # ... for this long
 GETUP_MIN_SECONDS = 2.0  # and has run at least this long
 
 
 class Skills(RLWalk):
-    def __init__(self, walk_onnx, posture_onnx=None, sit_onnx=None, getup_onnx=None, **kwargs):
+    def __init__(
+        self, walk_onnx, posture_onnx=None, sit_onnx=None, getup_onnx=None, rollover_onnx=None,
+        **kwargs,
+    ):
         super().__init__(walk_onnx, commands=True, **kwargs)
         self.policies = {"walk": self.policy}
-        for name, path in (("posture", posture_onnx), ("sit", sit_onnx), ("getup", getup_onnx)):
+        for name, path in (
+            ("posture", posture_onnx),
+            ("sit", sit_onnx),
+            ("getup", getup_onnx),
+            ("rollover", rollover_onnx),
+        ):
             if path:
                 self.policies[name] = OnnxInfer(path, awd=True)
         self.base_action_scale = self.action_scale
@@ -118,11 +131,22 @@ class Skills(RLWalk):
         if norm < 1e-3:
             return False
         upright = accel[2] / norm
+        on_back = accel[0] / norm  # +1 when the forward axis points up
         if self.skill in ("walk", "posture"):
             self.fallen_for = self.fallen_for + dt if upright < FALL_UPRIGHTNESS else 0.0
             if self.fallen_for >= FALL_SECONDS:
-                print("Fall detected")
                 self.after_getup = self.skill
+                if on_back > ON_BACK and "rollover" in self.policies:
+                    print("Fall detected: on its back, rolling over")
+                    self.switch_skill("rollover")
+                else:
+                    print("Fall detected")
+                    self.switch_skill("getup")
+                return True
+        elif self.skill == "rollover":
+            self.up_for = self.up_for + dt if on_back < ROLLED else 0.0
+            if self.up_for >= ROLLED_SECONDS:
+                print("Rolled over")
                 self.switch_skill("getup")
                 return True
         elif self.skill == "getup":
@@ -189,7 +213,7 @@ class Skills(RLWalk):
                 commands = np.array(self.last_commands, dtype=float)
                 if self.skill == "posture":
                     commands[0:3] = [self.height, 0.0, 0.0]
-                elif self.skill in ("sit", "getup"):
+                elif self.skill in ("sit", "getup", "rollover"):
                     commands[:] = 0.0
                 self.last_commands = commands
 
@@ -262,6 +286,7 @@ def main():
     p.add_argument("--posture", default=None, help="posture ONNX (crouch / stand tall)")
     p.add_argument("--sit", default=None, help="sit ONNX")
     p.add_argument("--getup", default=None, help="get-up ONNX (also turns on auto get-up)")
+    p.add_argument("--rollover", default=None, help="roll-over ONNX (used when it lands on its back)")
     p.add_argument("--duck_config_path", default=f"{HOME_DIR}/duck_config.json")
     p.add_argument("-a", "--action_scale", type=float, default=0.25)
     p.add_argument("-p", type=int, default=30)
@@ -277,6 +302,7 @@ def main():
         a.posture,
         a.sit,
         a.getup,
+        a.rollover,
         duck_config_path=a.duck_config_path,
         action_scale=a.action_scale,
         pid=[a.p, a.i, a.d],

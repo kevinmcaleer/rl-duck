@@ -36,6 +36,7 @@ def default_config() -> config_dict.ConfigDict:
     cfg.bank_size = 512
     cfg.bank_seed = 0
     cfg.settle_seconds = 2.0
+    cfg.start_kinds = list(START_KINDS)
     cfg.reward_config = config_dict.create(
         scales=config_dict.create(
             upright=3.0,
@@ -177,7 +178,8 @@ def make_start_bank(m: mujoco.MjModel, cfg) -> tuple[np.ndarray, np.ndarray]:
     settle_steps = int(cfg.settle_seconds / m.opt.timestep)
     bank, kinds = [], []
     for i in range(cfg.bank_size):
-        kind = i % len(START_KINDS)
+        name = cfg.start_kinds[i % len(cfg.start_kinds)]
+        kind = START_KINDS.index(name)
         q = home.copy()
         joints = home[act_qadr] + rng.uniform(-0.6, 0.6, len(act_qadr))
         if kind == 0:  # sitting: near the sit pose, upright to leaning back
@@ -185,8 +187,11 @@ def make_start_bank(m: mujoco.MjModel, cfg) -> tuple[np.ndarray, np.ndarray]:
             tilt = _axis_quat([0, 1, 0], -rng.uniform(0.0, 1.1))
         elif kind == 1:  # face down
             tilt = _axis_quat([0, 1, 0], rng.uniform(1.2, 1.9))
-        elif kind == 2:  # on its back
-            tilt = _axis_quat([0, 1, 0], -rng.uniform(1.2, 1.9))
+        elif kind == 2:  # on its back, maybe rolled a little to one side
+            tilt = _quat_mul(
+                _axis_quat([1, 0, 0], rng.uniform(-0.4, 0.4)),
+                _axis_quat([0, 1, 0], -rng.uniform(1.2, 1.9)),
+            )
         elif kind == 3:  # on a side
             tilt = _axis_quat([1, 0, 0], rng.choice([-1, 1]) * rng.uniform(1.2, 1.9))
         else:  # crouched and wobbly, nearly up: teaches the last part

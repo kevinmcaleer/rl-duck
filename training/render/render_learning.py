@@ -37,7 +37,7 @@ POSTURE_SCHEDULE = [
 ]
 
 
-ENV_CLASSES = {"posture": "Posture", "sit": "Sit", "getup": "GetUp"}
+ENV_CLASSES = {"posture": "Posture", "sit": "Sit", "getup": "GetUp", "rollover": "Rollover"}
 
 
 def make_env(name, task):
