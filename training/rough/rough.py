@@ -22,6 +22,9 @@ from . import joystick
 def default_config() -> config_dict.ConfigDict:
     cfg = joystick.default_config()
     cfg.spawn_half = 7.0  # m
+    # Collisions with the height field take far more GPU memory than with a
+    # plane: 8192 envs ran a 24 GB card out of memory.
+    cfg.ppo_num_envs = 4096
     return cfg
 
 

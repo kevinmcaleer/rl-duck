@@ -21,7 +21,7 @@ import numpy as np
 from PIL import Image
 
 SIZE = 8.0  # half width, m
-PIXELS = 512  # 3.1 cm per pixel
+PIXELS = 256  # 6.3 cm per pixel (512 ran the GPU out of memory)
 Z_MAX = 0.12  # m for a white pixel
 TASK = "rough_terrain_duck"
 
