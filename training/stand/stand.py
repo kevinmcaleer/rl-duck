@@ -4,9 +4,11 @@ Built on the rl-duck posture env, so it takes the same commands (height and
 the four head commands) and can replace the posture policy on the duck.
 
 What changes from posture:
-- Shoves come every 1.5-3.5 s at up to 1.4 m/s, each with a pitch and roll
-  kick of up to 1.2 rad/s, so the duck must catch itself forwards, backwards
-  and sideways.
+- Shoves come every 2-4 s at up to 0.8 m/s, each with a pitch and roll
+  kick of up to 0.6 rad/s, so the duck must catch itself forwards, backwards
+  and sideways. (The first run, stand_m7, used up to 1.4 m/s and 1.2 rad/s:
+  both it and posture_m2 fell in about every 20 s test, and it learned
+  nothing.)
 - The penalties that kept the feet planted (feet in the air, sliding feet,
   hip yaw/roll) are much smaller, so taking a step to catch itself pays off.
 - The trunk's speed is penalised, so after a step it stops rather than
@@ -28,9 +30,9 @@ from . import posture
 
 def default_config() -> config_dict.ConfigDict:
     cfg = posture.default_config()
-    cfg.push_config.interval_range = [1.5, 3.5]
-    cfg.push_config.magnitude_range = [0.2, 1.4]
-    cfg.push_config.kick_roll_pitch = [1.2, 1.2]  # rad/s, roll then pitch
+    cfg.push_config.interval_range = [2.0, 4.0]
+    cfg.push_config.magnitude_range = [0.1, 0.8]
+    cfg.push_config.kick_roll_pitch = [0.6, 0.6]  # rad/s, roll then pitch
     cfg.fall_cos = 0.5  # trunk up-axis z below this (60 degrees) ends it
     cfg.reward_config.scales.feet_air = -0.3
     cfg.reward_config.scales.feet_slip = -0.2
