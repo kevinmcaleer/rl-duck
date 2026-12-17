@@ -134,6 +134,11 @@ def build_crowd_model(scene_xml: Path, ducks: int, spacing: float):
         return body
 
     crowd = mujoco.MjSpec.from_file(str(scene_xml))
+    # The compiler's asset dir gets put in front of a height field's path once
+    # more in the crowd model: give it the full path instead.
+    for h in crowd.hfields:
+        if h.file and not Path(h.file).is_absolute():
+            h.file = str(Path(scene_xml).parent / h.file)
     # Remove the original duck from the crowd scene; keep floor, lights, sky.
     first = crowd.worldbody.first_body()
     while first is not None:
