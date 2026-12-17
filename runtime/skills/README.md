@@ -43,3 +43,32 @@ sit and get-up were trained with their joint targets limited to servo speed
 (5.24 rad/s), so the switcher applies the same limit, starting from where the
 joints are when the skill starts. `--save_obs` writes `robot_saved_obs.pkl`
 as before.
+
+## New skills (stand_m7, safefall_m8, walk_m9, express_m10, lookat_m11)
+
+- **Push-proof standing** (stand_m7) uses the posture commands, so pass it as
+  `--posture`. It takes a step to catch itself when bumped.
+- **Rough-ground walk** (walk_m9) is a walk: pass it as `--walk`.
+- **Safe fall** (`--safefall`): while walking, in posture, a gesture or
+  look-at, if the IMU shows the duck tipped past about 25 degrees and still
+  turning over faster than 1 rad/s for two steps, the safe-fall policy runs for
+  1.5 s to keep the head off the floor and slow the landing. Then, if it
+  caught itself, it goes back to walking or posture; otherwise it rolls over
+  (when on its back) and gets up as before.
+- **Gestures** (`--express`): in posture, **Y** nods, **B** does a wiggle
+  dance, **X** looks around. Each gesture is a short script of moving commands
+  fed to the express policy (`gesture_command` in skills.py); when it ends the
+  duck goes back to the posture policy. In the walk B and X keep their sound
+  and projector jobs.
+- **Look-at** (`--lookat`): RB now cycles walk → posture → look-at → walk.
+  In look-at the left stick steers where the duck looks. Camera code should
+  call `set_look_target(yaw, pitch)` (each -1..1) instead. The look-at policy's
+  head actions are scaled by 1.5 rad (legs 0.25), as in training.
+
+```
+python ~/rl-duck/runtime/skills/skills.py \
+    --walk ~/walk_m9.onnx --posture ~/stand_m7.onnx \
+    --sit ~/sit_m3.onnx --getup ~/getup_m4b.onnx --rollover ~/rollover_m5.onnx \
+    --safefall ~/safefall_m8.onnx --express ~/express_m10.onnx --lookat ~/lookat_m11.onnx \
+    -p 32 --cutoff_frequency 40
+```

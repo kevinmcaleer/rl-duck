@@ -1,6 +1,7 @@
 """Run several duck skills and switch between them from the Xbox controller.
 
-Skills: walk, posture (crouch / stand tall with neck and head), sit, get up.
+Skills: walk, posture (crouch / stand tall with neck and head), sit, get up,
+roll over, safe falling, expressive gestures and look-at.
 
     cd ~/Open_Duck_Mini_Runtime/scripts
     python ~/rl-duck/runtime/skills/skills.py \
@@ -21,7 +22,20 @@ Controls
                   get-up policy and then goes back to what it was doing.
                   With --rollover too, if it landed on its back (IMU accel x
                   pointing up) it rolls over first, then gets up
+    Safe fall     with --safefall, if the duck tips past ~25 degrees while
+                  turning over faster than 1 rad/s when walking or in posture,
+                  it runs the safe-fall policy for 1.5 s (head kept off the
+                  floor, fall slowed), then gets up as above
+    Gestures      with --express, in posture: Y nod, B wiggle dance,
+                  X look around (B and X keep their sound and projector jobs
+                  in the walk)
+    Look-at       with --lookat, RB goes walk -> posture -> look-at -> walk;
+                  in look-at the left stick says where to look (left/right,
+                  up/down), until the camera code feeds set_look_target()
     A pause, B sound, X projector, triggers antennas, as before
+
+Push-proof standing (stand_m7) takes the posture commands: pass it as
+--posture. The rough-ground walk (walk_m9) is a walk: pass it as --walk.
 
 It reuses RLWalk from v2_rl_walk_mujoco.py for the hardware, the IMU, the
 observation and the gamepad, and only changes which policy runs and what goes
@@ -29,7 +43,9 @@ into the 7-number command:
     walk     [vx, vy, yaw, neck, head_pitch, head_yaw, head_roll]
     posture  [height, 0, 0, neck, head_pitch, head_yaw, head_roll]
              height -1 (crouch) .. 0 (normal) .. +1 (tall); gait phase fixed (1, 0)
-    sit, getup [0, 0, 0, 0, 0, 0, 0]; gait phase fixed (1, 0)
+    sit, getup, rollover, safefall [0, 0, 0, 0, 0, 0, 0]; gait phase fixed (1, 0)
+    express  [height, sway, twist, neck, head_pitch, head_yaw, head_roll]
+    lookat   [height, look_yaw, look_pitch, 0, 0, 0, 0]; head actions x 1.5 rad
 
 Sit and get-up were trained with an action scale of 1.0 (walk and posture
 0.25), and every policy but the walk was trained with its targets limited to
@@ -54,7 +70,12 @@ from v2_rl_walk_mujoco import HOME_DIR, RLWalk  # noqa: E402
 
 HEIGHT_RATE = 1.0  # height command units per second while the d-pad is held
 SWITCH_PAUSE = 0.3  # s of holding still when switching skill
-ACTION_SCALE = {"sit": 1.0, "getup": 1.0, "rollover": 1.0}  # others use --action_scale
+ACTION_SCALE = {"sit": 1.0, "getup": 1.0, "rollover": 1.0, "safefall": 1.0}  # others: --action_scale
+LOOKAT_HEAD_SCALE = 1.5  # rad: look-at's head actions (5-8) were trained with this
+TIP_UPRIGHTNESS = 0.9  # accel z / |accel| below this (~25 deg) ...
+TIP_RATE = 1.0  # ... while the gyro reads above this (rad/s): a fall has started
+TIP_STEPS = 2  # for this many control steps in a row
+SAFEFALL_SECONDS = 1.5
 MAX_MOTOR_VELOCITY = 5.24  # rad/s, the training limit for posture, sit, get-up
 FALL_UPRIGHTNESS = 0.4  # accel z / |accel| below this counts as fallen (~66 deg)
 FALL_SECONDS = 0.5
@@ -66,10 +87,38 @@ UP_SECONDS = 1.0  # ... for this long
 GETUP_MIN_SECONDS = 2.0  # and has run at least this long
 
 
+def gesture_command(name, t, height=0.0):
+    """The express policy's 7 commands for a gesture t seconds in, None when done.
+
+    [height, sway, twist, neck_pitch, head_pitch, head_yaw, head_roll]
+    """
+    length = {"nod": 2.5, "dance": 6.0, "look_around": 5.0}[name]
+    if t >= length:
+        return None
+    # Ease in and out over 0.4 s so the start and end are smooth.
+    env = min(1.0, t / 0.4, (length - t) / 0.4)
+    w = 2 * np.pi
+    c = np.zeros(7)
+    c[0] = height
+    if name == "nod":
+        c[3] = 0.15 * np.sin(w * 1.2 * t)
+        c[4] = 0.45 * np.sin(w * 1.2 * t)
+    elif name == "dance":
+        c[0] = height + 0.4 * np.sin(w * 2.0 * t)
+        c[1] = np.sin(w * 1.0 * t)
+        c[2] = 0.6 * np.sin(w * 1.0 * t + np.pi / 2)
+        c[6] = 0.3 * np.sin(w * 1.0 * t)
+    else:  # look_around
+        c[5] = 1.2 * np.sin(w * 0.25 * t)
+        c[4] = 0.3 * np.sin(w * 0.5 * t)
+    c[1:] *= env
+    return c
+
+
 class Skills(RLWalk):
     def __init__(
         self, walk_onnx, posture_onnx=None, sit_onnx=None, getup_onnx=None, rollover_onnx=None,
-        **kwargs,
+        safefall_onnx=None, express_onnx=None, lookat_onnx=None, **kwargs,
     ):
         super().__init__(walk_onnx, commands=True, **kwargs)
         self.policies = {"walk": self.policy}
@@ -78,6 +127,9 @@ class Skills(RLWalk):
             ("sit", sit_onnx),
             ("getup", getup_onnx),
             ("rollover", rollover_onnx),
+            ("safefall", safefall_onnx),
+            ("express", express_onnx),
+            ("lookat", lookat_onnx),
         ):
             if path:
                 self.policies[name] = OnnxInfer(path, awd=True)
@@ -90,13 +142,24 @@ class Skills(RLWalk):
         self.fallen_for = 0.0
         self.up_for = 0.0
         self.skill_started = time.time()
+        self.tipping_for = 0
+        self.gesture = None  # (name, start time) while express plays one
+        self.look = np.zeros(2)  # look-at target, -1..1 each
+
+    def set_look_target(self, yaw, pitch):
+        """Where to look, -1..1 each: yaw left (+) / right, pitch up (+) / down.
+
+        The camera code should call this; until then the left stick does.
+        """
+        self.look = np.clip([yaw, pitch], -1.0, 1.0)
 
     def switch_skill(self, new=None):
         """Change skill. With no name, RB's cycle: walk <-> posture."""
         if new is None:
-            new = "posture" if self.skill == "walk" and "posture" in self.policies else "walk"
+            cycle = [k for k in ("walk", "posture", "lookat") if k in self.policies]
+            new = cycle[(cycle.index(self.skill) + 1) % len(cycle)]
         pad = self.xbox_controller
-        if new == "posture" and self.skill == "walk":
+        if new in ("posture", "lookat") and self.skill == "walk":
             # Posture uses the head-mode stick mapping for the head.
             self.walk_head_mode = pad.head_control_mode
             pad.head_control_mode = True
@@ -106,6 +169,9 @@ class Skills(RLWalk):
         self.skill = new
         self.policy = self.policies[new]
         self.action_scale = ACTION_SCALE.get(new, self.base_action_scale)
+        if new == "lookat":
+            self.action_scale = np.full(self.num_dofs, self.base_action_scale)
+            self.action_scale[5:9] = LOOKAT_HEAD_SCALE
         # A fresh action history: each policy only knows its own.
         self.last_action = np.zeros(self.num_dofs)
         self.last_last_action = np.zeros(self.num_dofs)
@@ -119,12 +185,13 @@ class Skills(RLWalk):
                 self.policy_targets[5:9] = self.init_pos[5:9]
         self.fallen_for = 0.0
         self.up_for = 0.0
+        self.tipping_for = 0
         self.skill_started = time.time()
         print(f"Skill: {new}")
         time.sleep(SWITCH_PAUSE)
 
-    def check_fall_and_rise(self, accel, dt):
-        """Auto get-up: watch the IMU, switch to get-up and back. True if switched."""
+    def check_fall_and_rise(self, gyro, accel, dt):
+        """Safe fall and auto get-up: watch the IMU and switch skills. True if switched."""
         if "getup" not in self.policies:
             return False
         norm = np.linalg.norm(accel)
@@ -132,10 +199,32 @@ class Skills(RLWalk):
             return False
         upright = accel[2] / norm
         on_back = accel[0] / norm  # +1 when the forward axis points up
-        if self.skill in ("walk", "posture"):
+        standing = ("walk", "posture", "express", "lookat")
+        if self.skill in standing and "safefall" in self.policies:
+            tipping = upright < TIP_UPRIGHTNESS and np.linalg.norm(gyro) > TIP_RATE
+            self.tipping_for = self.tipping_for + 1 if tipping else 0
+            if self.tipping_for >= TIP_STEPS:
+                print("Falling: safe fall")
+                self.after_getup = "walk" if self.skill == "walk" else "posture"
+                self.gesture = None
+                self.switch_skill("safefall")
+                return True
+        if self.skill == "safefall":
+            if time.time() - self.skill_started < SAFEFALL_SECONDS:
+                return False
+            if upright > TIP_UPRIGHTNESS:
+                print("Caught itself")
+                self.switch_skill(self.after_getup)
+            elif on_back > ON_BACK and "rollover" in self.policies:
+                self.switch_skill("rollover")
+            else:
+                self.switch_skill("getup")
+            return True
+        if self.skill in standing:
             self.fallen_for = self.fallen_for + dt if upright < FALL_UPRIGHTNESS else 0.0
             if self.fallen_for >= FALL_SECONDS:
-                self.after_getup = self.skill
+                self.after_getup = "walk" if self.skill == "walk" else "posture"
+                self.gesture = None
                 if on_back > ON_BACK and "rollover" in self.policies:
                     print("Fall detected: on its back, rolling over")
                     self.switch_skill("rollover")
@@ -171,7 +260,7 @@ class Skills(RLWalk):
                 )
                 b = self.buttons
 
-                if b.RB.triggered and "posture" in self.policies and self.skill in ("walk", "posture"):
+                if b.RB.triggered and "posture" in self.policies and self.skill in ("walk", "posture", "lookat"):
                     self.switch_skill()
                     continue
                 if b.LB.triggered:
@@ -195,9 +284,19 @@ class Skills(RLWalk):
                     if b.dpad_down.is_pressed:
                         self.height = max(-1.0, self.height - HEIGHT_RATE * dt)
 
-                if b.X.triggered and self.duck_config.projector:
+                gestures = self.skill == "posture" and "express" in self.policies
+                if gestures and (b.Y.triggered or b.B.triggered or b.X.triggered):
+                    name = "nod" if b.Y.triggered else "dance" if b.B.triggered else "look_around"
+                    self.gesture = (name, time.time())
+                    print(f"Gesture: {name}")
+                    self.switch_skill("express")
+                    continue
+                if self.skill == "express" and self.gesture is None:
+                    self.switch_skill("posture")
+                    continue
+                if b.X.triggered and self.duck_config.projector and not gestures:
                     self.projector.switch()
-                if b.B.triggered and self.duck_config.speaker:
+                if b.B.triggered and self.duck_config.speaker and not gestures:
                     self.sounds.play_random_sound()
                 if self.duck_config.antennas:
                     self.antennas.set_position_left(right_trigger)
@@ -213,8 +312,22 @@ class Skills(RLWalk):
                 commands = np.array(self.last_commands, dtype=float)
                 if self.skill == "posture":
                     commands[0:3] = [self.height, 0.0, 0.0]
-                elif self.skill in ("sit", "getup", "rollover"):
+                elif self.skill in ("sit", "getup", "rollover", "safefall"):
                     commands[:] = 0.0
+                elif self.skill == "express":
+                    name, started = self.gesture
+                    cmd = gesture_command(name, time.time() - started, self.height)
+                    if cmd is None:
+                        self.gesture = None  # finished: back to posture next step
+                        cmd = np.array([self.height, 0, 0, 0, 0, 0, 0.0])
+                    commands[:] = cmd
+                elif self.skill == "lookat":
+                    # The left stick in head mode moves head pitch (slot 4) and
+                    # yaw (slot 5): use it to steer the look target instead.
+                    stick = np.array([commands[5], commands[4]])
+                    if np.any(np.abs(stick) > 0.05):
+                        self.set_look_target(stick[0] / 1.5, stick[1] / 0.78)
+                    commands[:] = [self.height, self.look[0], self.look[1], 0, 0, 0, 0]
                 self.last_commands = commands
 
                 if self.skill != "walk":
@@ -222,7 +335,7 @@ class Skills(RLWalk):
                 obs = self.get_obs()
                 if obs is None:
                     continue
-                if self.check_fall_and_rise(obs[3:6], dt):
+                if self.check_fall_and_rise(obs[0:3], obs[3:6], dt):
                     continue
                 if self.skill == "walk":  # same order as v2_rl_walk_mujoco.py
                     self.imitation_i += (
@@ -287,6 +400,9 @@ def main():
     p.add_argument("--sit", default=None, help="sit ONNX")
     p.add_argument("--getup", default=None, help="get-up ONNX (also turns on auto get-up)")
     p.add_argument("--rollover", default=None, help="roll-over ONNX (used when it lands on its back)")
+    p.add_argument("--safefall", default=None, help="safe-fall ONNX (runs when a fall starts)")
+    p.add_argument("--express", default=None, help="expressive gestures ONNX (Y/B/X in posture)")
+    p.add_argument("--lookat", default=None, help="look-at ONNX (RB cycles to it after posture)")
     p.add_argument("--duck_config_path", default=f"{HOME_DIR}/duck_config.json")
     p.add_argument("-a", "--action_scale", type=float, default=0.25)
     p.add_argument("-p", type=int, default=30)
@@ -303,6 +419,9 @@ def main():
         a.sit,
         a.getup,
         a.rollover,
+        a.safefall,
+        a.express,
+        a.lookat,
         duck_config_path=a.duck_config_path,
         action_scale=a.action_scale,
         pid=[a.p, a.i, a.d],
