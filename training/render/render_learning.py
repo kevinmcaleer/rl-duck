@@ -37,7 +37,13 @@ POSTURE_SCHEDULE = [
 ]
 
 
-ENV_CLASSES = {"posture": "Posture", "sit": "Sit", "getup": "GetUp", "rollover": "Rollover"}
+ENV_CLASSES = {
+    "posture": "Posture", "sit": "Sit", "getup": "GetUp", "rollover": "Rollover",
+    "stand": "PushStand", "safefall": "SafeFall", "rough": "RoughWalk",
+    "express": "Express", "lookat": "LookAt",
+}
+# Envs that make their own moving commands: don't overwrite them.
+SELF_COMMANDED = ("express", "lookat")
 
 
 def make_env(name, task):
@@ -72,8 +78,13 @@ def pick_checkpoints(run: Path, stages: int) -> list[tuple[int, Path]]:
     return [found[i] for i in idx]
 
 
-def rollout(env, onnx_path: Path, ducks: int, steps: int, command, seed: int, schedule=None):
-    """Returns base+joint qpos for every duck and step: (steps, ducks, nq)."""
+def rollout(env, onnx_path: Path, ducks: int, steps: int, command, seed: int, schedule=None,
+            self_commanded=False, grid=None):
+    """Returns base+joint qpos for every duck and step: (steps, ducks, nq).
+
+    grid: (ducks, 2) xy to stand each duck on, for uneven ground (the
+    replay then adds no offsets of its own).
+    """
     sess = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
     in_name = sess.get_inputs()[0].name
 
@@ -86,11 +97,17 @@ def rollout(env, onnx_path: Path, ducks: int, steps: int, command, seed: int, sc
     if not hasattr(env, "_bank"):
         qpos = state.data.qpos.at[:, 3:7].set(jp.array([1.0, 0.0, 0.0, 0.0]))
         state = state.replace(data=state.data.replace(qpos=qpos))
+    if grid is not None:
+        g = jp.asarray(grid)
+        z = jax.vmap(env.ground_z)(g) + env._init_q[2] + 0.002
+        qpos = state.data.qpos.at[:, 0:2].set(g).at[:, 2].set(z)
+        state = state.replace(data=state.data.replace(qpos=qpos))
     frames = []
     for t in range(steps):
         c = command_at(schedule, t / steps) if schedule else command
         cmd = jp.broadcast_to(jp.asarray(c, dtype=jp.float32), (ducks, 7))
-        state.info["command"] = cmd
+        if not self_commanded:
+            state.info["command"] = cmd
         obs = np.asarray(state.obs["state"], dtype=np.float32)
         # The exported ONNX has a fixed batch size of 1 (as on the Pi).
         action = np.concatenate([sess.run(None, {in_name: o[None]})[0] for o in obs])
@@ -188,12 +205,18 @@ def main() -> None:
     schedule = POSTURE_SCHEDULE if args.env == "posture" else None
     steps = int(args.seconds / env.dt)
     ckpts = pick_checkpoints(args.run, args.stages)
+    side_n = int(np.ceil(np.sqrt(args.ducks)))
+    grid_xy = np.array([((r - (side_n - 1) / 2) * args.spacing, (c - (side_n - 1) / 2) * args.spacing)
+                        for r, c in (divmod(i, side_n) for i in range(args.ducks))])
+    on_ground = hasattr(env, "ground_z")
     print("Stages:", [s for s, _ in ckpts])
 
     rollouts = []
     for i, (s, f) in enumerate(ckpts):
         print(f"Rollout {s:,} steps: {f.name}")
-        rollouts.append((s, rollout(env, f, args.ducks, steps, args.command, seed=i, schedule=schedule)))
+        rollouts.append((s, rollout(env, f, args.ducks, steps, args.command, seed=i, schedule=schedule,
+                                         self_commanded=args.env in SELF_COMMANDED,
+                                         grid=grid_xy if on_ground else None)))
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
     if args.frames_only:
@@ -205,6 +228,8 @@ def main() -> None:
     import mediapy
 
     model, offsets = build_crowd_model(constants.task_to_xml(args.task), args.ducks, args.spacing)
+    if on_ground:
+        offsets = np.zeros_like(offsets)  # the ducks already stand on their spots
     data = mujoco.MjData(model)
     renderer = mujoco.Renderer(model, args.height, args.width)
     cam = mujoco.MjvCamera()
