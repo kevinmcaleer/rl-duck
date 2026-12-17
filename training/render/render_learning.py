@@ -116,11 +116,21 @@ def rollout(env, onnx_path: Path, ducks: int, steps: int, command, seed: int, sc
     return np.stack(frames)
 
 
+def load_spec(scene_xml: Path) -> mujoco.MjSpec:
+    spec = mujoco.MjSpec.from_file(str(scene_xml))
+    # A spec puts the mesh dir ("assets") in front of a height field's file,
+    # which the scene already names as "assets/...": keep the bare name.
+    for h in spec.hfields:
+        if h.file:
+            h.file = Path(h.file).name
+    return spec
+
+
 def build_crowd_model(scene_xml: Path, ducks: int, spacing: float):
     """One scene with `ducks` copies of the robot, no contacts (kinematic replay)."""
     def duck_body():
         # A fresh copy of the duck for every attach (a body can be attached once).
-        scene = mujoco.MjSpec.from_file(str(scene_xml))
+        scene = load_spec(scene_xml)
         body = scene.worldbody.first_body()  # the duck's floating base
         while body is not None and body.name in ("", "floor"):
             body = scene.worldbody.next_body(body)
@@ -133,12 +143,7 @@ def build_crowd_model(scene_xml: Path, ducks: int, spacing: float):
                 g.material = ""
         return body
 
-    crowd = mujoco.MjSpec.from_file(str(scene_xml))
-    # The compiler's asset dir gets put in front of a height field's path once
-    # more in the crowd model: give it the full path instead.
-    for h in crowd.hfields:
-        if h.file and not Path(h.file).is_absolute():
-            h.file = str(Path(scene_xml).parent / h.file)
+    crowd = load_spec(scene_xml)
     # Remove the original duck from the crowd scene; keep floor, lights, sky.
     first = crowd.worldbody.first_body()
     while first is not None:
