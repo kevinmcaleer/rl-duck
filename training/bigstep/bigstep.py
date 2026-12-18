@@ -9,6 +9,12 @@ phase, 5.5 cm lift and up to 10 cm per step, and this env imitates those.
 Everything else is the walk (joystick env, with the rl-duck M1 and M6
 changes). The forward speed range goes up to 0.2 m/s (was 0.15).
 
+Action scale is 0.5 rad (the walk uses 0.25). With 0.25 the policy can move
+each joint at most 0.25 rad from home, but the upstream reference already
+swings the knee through 0.75 rad and these bigger steps through 1.15 rad:
+the first bigger-step run (0.25) gave up on the reference and shuffled with
+3.6 cm strides. The runtime must use -a 0.5 with this walk.
+
 The Pi runtime must use the same reference file (polynomial_coefficients_bigstep.pkl):
 its gait phase period comes from it.
 """
@@ -27,6 +33,7 @@ REF = "playground/open_duck_mini_v2/data/polynomial_coefficients_bigstep.pkl"
 def default_config() -> config_dict.ConfigDict:
     cfg = joystick.default_config()
     cfg.lin_vel_x = [-0.12, 0.2]
+    cfg.action_scale = 0.5
     return cfg
 
 
