@@ -156,11 +156,23 @@ class Posture(standing.Standing):
             push * push_magnitude
             + qvel[self._floating_base_qvel_addr : self._floating_base_qvel_addr + 2]
         )
+        # Optional pitch/roll kick with each shove (push-proof standing uses it).
+        kick_range = self._config.push_config.get("kick_roll_pitch", [0.0, 0.0])
+        kick = jax.random.uniform(
+            jax.random.fold_in(push1_rng, 7), (2,), minval=-1.0, maxval=1.0
+        ) * jp.array(kick_range)
+        hit = (
+            jp.mod(state.info["push_step"] + 1, state.info["push_interval_steps"]) == 0
+        ) * self._config.push_config.enable
+        qvel = qvel.at[
+            self._floating_base_qvel_addr + 3 : self._floating_base_qvel_addr + 5
+        ].add(kick * hit)
         state = state.replace(data=state.data.replace(qvel=qvel))
 
         # Policy targets, limited to servo speed, then the head commands on top.
         max_step = self._config.max_motor_velocity * self.dt
-        motor_targets = self._default_actuator + action_w_delay * self._config.action_scale
+        scale = getattr(self, "_action_scale_vec", self._config.action_scale)
+        motor_targets = self._default_actuator + action_w_delay * scale
         prev = state.info["policy_targets"]
         motor_targets = jp.clip(motor_targets, prev - max_step, prev + max_step)
         state.info["policy_targets"] = motor_targets

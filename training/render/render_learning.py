@@ -37,10 +37,20 @@ POSTURE_SCHEDULE = [
 ]
 
 
+ENV_CLASSES = {
+    "posture": "Posture", "sit": "Sit", "getup": "GetUp", "rollover": "Rollover",
+    "stand": "PushStand", "safefall": "SafeFall", "rough": "RoughWalk",
+    "express": "Express", "lookat": "LookAt", "bigstep": "BigStep",
+}
+# Envs that make their own moving commands: don't overwrite them.
+SELF_COMMANDED = ("express", "lookat")
+
+
 def make_env(name, task):
-    if name == "posture":
-        from playground.open_duck_mini_v2 import posture
-        return posture.Posture(task=task)
+    if name in ENV_CLASSES:
+        import importlib
+        mod = importlib.import_module(f"playground.open_duck_mini_v2.{name}")
+        return getattr(mod, ENV_CLASSES[name])(task=task)
     return joystick.Joystick(task=task)
 
 
@@ -68,8 +78,13 @@ def pick_checkpoints(run: Path, stages: int) -> list[tuple[int, Path]]:
     return [found[i] for i in idx]
 
 
-def rollout(env, onnx_path: Path, ducks: int, steps: int, command, seed: int, schedule=None):
-    """Returns base+joint qpos for every duck and step: (steps, ducks, nq)."""
+def rollout(env, onnx_path: Path, ducks: int, steps: int, command, seed: int, schedule=None,
+            self_commanded=False, grid=None):
+    """Returns base+joint qpos for every duck and step: (steps, ducks, nq).
+
+    grid: (ducks, 2) xy to stand each duck on, for uneven ground (the
+    replay then adds no offsets of its own).
+    """
     sess = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
     in_name = sess.get_inputs()[0].name
 
@@ -78,13 +93,21 @@ def rollout(env, onnx_path: Path, ducks: int, steps: int, command, seed: int, sc
     state = reset(jax.random.split(jax.random.PRNGKey(seed), ducks))
 
     # Face every duck the same way (the env randomizes yaw), so the crowd reads.
-    qpos = state.data.qpos.at[:, 3:7].set(jp.array([1.0, 0.0, 0.0, 0.0]))
-    state = state.replace(data=state.data.replace(qpos=qpos))
+    # Not for get-up, whose start states are fallen over on purpose.
+    if not hasattr(env, "_bank"):
+        qpos = state.data.qpos.at[:, 3:7].set(jp.array([1.0, 0.0, 0.0, 0.0]))
+        state = state.replace(data=state.data.replace(qpos=qpos))
+    if grid is not None:
+        g = jp.asarray(grid)
+        z = jax.vmap(env.ground_z)(g) + env._init_q[2] + 0.002
+        qpos = state.data.qpos.at[:, 0:2].set(g).at[:, 2].set(z)
+        state = state.replace(data=state.data.replace(qpos=qpos))
     frames = []
     for t in range(steps):
         c = command_at(schedule, t / steps) if schedule else command
         cmd = jp.broadcast_to(jp.asarray(c, dtype=jp.float32), (ducks, 7))
-        state.info["command"] = cmd
+        if not self_commanded:
+            state.info["command"] = cmd
         obs = np.asarray(state.obs["state"], dtype=np.float32)
         # The exported ONNX has a fixed batch size of 1 (as on the Pi).
         action = np.concatenate([sess.run(None, {in_name: o[None]})[0] for o in obs])
@@ -93,11 +116,21 @@ def rollout(env, onnx_path: Path, ducks: int, steps: int, command, seed: int, sc
     return np.stack(frames)
 
 
+def load_spec(scene_xml: Path) -> mujoco.MjSpec:
+    spec = mujoco.MjSpec.from_file(str(scene_xml))
+    # A spec puts the mesh dir ("assets") in front of a height field's file,
+    # which the scene already names as "assets/...": keep the bare name.
+    for h in spec.hfields:
+        if h.file:
+            h.file = Path(h.file).name
+    return spec
+
+
 def build_crowd_model(scene_xml: Path, ducks: int, spacing: float):
     """One scene with `ducks` copies of the robot, no contacts (kinematic replay)."""
     def duck_body():
         # A fresh copy of the duck for every attach (a body can be attached once).
-        scene = mujoco.MjSpec.from_file(str(scene_xml))
+        scene = load_spec(scene_xml)
         body = scene.worldbody.first_body()  # the duck's floating base
         while body is not None and body.name in ("", "floor"):
             body = scene.worldbody.next_body(body)
@@ -110,7 +143,7 @@ def build_crowd_model(scene_xml: Path, ducks: int, spacing: float):
                 g.material = ""
         return body
 
-    crowd = mujoco.MjSpec.from_file(str(scene_xml))
+    crowd = load_spec(scene_xml)
     # Remove the original duck from the crowd scene; keep floor, lights, sky.
     first = crowd.worldbody.first_body()
     while first is not None:
@@ -164,7 +197,7 @@ def main() -> None:
     p.add_argument("--run", type=Path, required=True)
     p.add_argument("--label", default="Learning to walk")
     p.add_argument("--task", default="flat_terrain_backlash")
-    p.add_argument("--env", default="joystick", choices=["joystick", "posture"])
+    p.add_argument("--env", default="joystick", choices=["joystick", *ENV_CLASSES])
     p.add_argument("--ducks", type=int, default=144)
     p.add_argument("--stages", type=int, default=6)
     p.add_argument("--seconds", type=float, default=6.0)
@@ -174,18 +207,26 @@ def main() -> None:
     p.add_argument("--height", type=int, default=1080)
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--frames-only", action="store_true")
+    p.add_argument("--resumed-from", default="",
+                   help="for a run that continued another, e.g. 'walk_m1'")
     args = p.parse_args()
 
     env = make_env(args.env, args.task)
     schedule = POSTURE_SCHEDULE if args.env == "posture" else None
     steps = int(args.seconds / env.dt)
     ckpts = pick_checkpoints(args.run, args.stages)
+    side_n = int(np.ceil(np.sqrt(args.ducks)))
+    grid_xy = np.array([((r - (side_n - 1) / 2) * args.spacing, (c - (side_n - 1) / 2) * args.spacing)
+                        for r, c in (divmod(i, side_n) for i in range(args.ducks))])
+    on_ground = hasattr(env, "ground_z")
     print("Stages:", [s for s, _ in ckpts])
 
     rollouts = []
     for i, (s, f) in enumerate(ckpts):
         print(f"Rollout {s:,} steps: {f.name}")
-        rollouts.append((s, rollout(env, f, args.ducks, steps, args.command, seed=i, schedule=schedule)))
+        rollouts.append((s, rollout(env, f, args.ducks, steps, args.command, seed=i, schedule=schedule,
+                                         self_commanded=args.env in SELF_COMMANDED,
+                                         grid=grid_xy if on_ground else None)))
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
     if args.frames_only:
@@ -197,6 +238,8 @@ def main() -> None:
     import mediapy
 
     model, offsets = build_crowd_model(constants.task_to_xml(args.task), args.ducks, args.spacing)
+    if on_ground:
+        offsets = np.zeros_like(offsets)  # the ducks already stand on their spots
     data = mujoco.MjData(model)
     renderer = mujoco.Renderer(model, args.height, args.width)
     cam = mujoco.MjvCamera()
@@ -212,7 +255,10 @@ def main() -> None:
     total = sum(len(q) for _, q in rollouts)
     t = 0
     for s, q in rollouts:
-        sub = "untrained (random policy)" if s == 0 else f"after {s / 1e6:.0f} million steps"
+        if args.resumed_from:
+            sub = f"{args.resumed_from}, then {s / 1e6:.0f} million more steps"
+        else:
+            sub = "untrained (random policy)" if s == 0 else f"after {s / 1e6:.0f} million steps"
         for k in range(len(q)):
             full = q[k].copy()
             full[:, 0] += offsets[:, 0]

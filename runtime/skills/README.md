@@ -1,29 +1,85 @@
 # Skill switcher
 
-`skills.py` runs more than one policy on the duck and switches between them
-from the Xbox controller. Right now there are two skills: walk, and posture
-(crouch and stand tall).
+`skills.py` runs several policies on the duck and switches between them from
+the Xbox controller: walk, posture (crouch and stand tall), sit and get up.
+Only `--walk` is required; each other skill is there when you pass its ONNX.
 
 ```
 cd ~/Open_Duck_Mini_Runtime/scripts
 python ~/rl-duck/runtime/skills/skills.py \
-    --walk ~/walk_m1.onnx --posture ~/posture_m2.onnx -p 32 --cutoff_frequency 40
+    --walk ~/walk_m1.onnx --posture ~/posture_m2.onnx \
+    --sit ~/sit_m3.onnx --getup ~/getup_m4b.onnx -p 32 --cutoff_frequency 40
 ```
 
 It needs the gamepad fix from `runtime/gamepad`, which adds neck control on the
 right stick.
 
-| Control | Walk | Posture |
-|---|---|---|
-| RB | switch to posture | switch to walk |
-| d-pad up / down | gait frequency | taller / lower (hold) |
-| left stick | walk | head pitch and yaw |
-| right stick | turn | neck pitch and head roll |
-| Y | head mode | (always head mode) |
-| A / B / X / triggers | pause / sound / projector / antennas | same |
+| Control | Walk | Posture | Sitting |
+|---|---|---|---|
+| RB | switch to posture | switch to walk | |
+| LB | faster gait (hold) | sit down | get up, then posture |
+| d-pad up / down | gait frequency | taller / lower (hold) | |
+| left stick | walk | head pitch and yaw | |
+| right stick | turn | neck pitch and head roll | |
+| Y | head mode | (always head mode) | |
+| A / B / X / triggers | pause / sound / projector / antennas | same | same |
+
+**Auto get-up** (with `--getup`): while walking or in posture, if the IMU says
+the duck has tipped past about 66 degrees for half a second, it switches to
+the get-up policy. Once it has been upright for a second (and get-up has run
+for at least 2 s) it goes back to the skill it was in.
+
+**Roll-over** (with `--rollover` as well): the IMU tells which way up the
+duck landed. If its forward axis points up (accel x / |accel| above 0.7, so
+it is on its back) it runs the roll-over policy until it is on its front or
+side for half a second, then get-up. Face down or on a side, it goes straight
+to get-up. No button press is needed for any of this.
 
 The duck holds still for 0.3 s while it switches, and each policy starts with
 a fresh action history. Posture always starts at normal height.
 
-Sit and get-up will be added here once they are trained. `--save_obs` writes
-`robot_saved_obs.pkl` as before.
+Sit and get-up use an action scale of 1.0 (walk and posture 0.25). Posture,
+sit and get-up were trained with their joint targets limited to servo speed
+(5.24 rad/s), so the switcher applies the same limit, starting from where the
+joints are when the skill starts. `--save_obs` writes `robot_saved_obs.pkl`
+as before.
+
+## New skills (stand_m7, safefall_m8, walk_m9, express_m10, lookat_m11)
+
+- **Push-proof standing** (stand_m7) uses the posture commands, so pass it as
+  `--posture`. It takes a step to catch itself when bumped.
+- **Rough-ground walk** (walk_m9) is a walk: pass it as `--walk`.
+- **Safe fall** (`--safefall`): while walking, in posture, a gesture or
+  look-at, if the IMU shows the duck tipped past about 25 degrees and still
+  turning over faster than 1 rad/s for two steps, the safe-fall policy runs for
+  1.5 s to keep the head off the floor and slow the landing. Then, if it
+  caught itself, it goes back to walking or posture; otherwise it rolls over
+  (when on its back) and gets up as before.
+- **Gestures** (`--express`): in posture, **Y** nods, **B** does a wiggle
+  dance, **X** looks around. Each gesture is a short script of moving commands
+  fed to the express policy (`gesture_command` in skills.py); when it ends the
+  duck goes back to the posture policy. In the walk B and X keep their sound
+  and projector jobs.
+- **Look-at** (`--lookat`): RB now cycles walk → posture → look-at → walk.
+  In look-at the left stick steers where the duck looks. Camera code should
+  call `set_look_target(yaw, pitch)` (each -1..1) instead. The look-at policy's
+  head actions are scaled by 1.5 rad (legs 0.25), as in training.
+
+```
+python ~/rl-duck/runtime/skills/skills.py \
+    --walk ~/walk_m9.onnx --posture ~/stand_m7.onnx \
+    --sit ~/sit_m3.onnx --getup ~/getup_m4b.onnx --rollover ~/rollover_m5.onnx \
+    --safefall ~/safefall_m8.onnx --express ~/express_m10.onnx --lookat ~/lookat_m11.onnx \
+    -p 32 --cutoff_frequency 40
+```
+
+## Bigger-step walk (walk_m12)
+
+The bigger-step walk imitates its own reference motions (longer, slower,
+higher steps), and the gait phase period comes from that file. Copy
+`polynomial_coefficients_bigstep.pkl` to the Pi and pass it:
+
+```
+python ~/rl-duck/runtime/skills/skills.py --walk ~/walk_m12.onnx \
+    --walk_ref ~/polynomial_coefficients_bigstep.pkl ...
+```
