@@ -400,6 +400,8 @@ def main():
     p.add_argument("--sit", default=None, help="sit ONNX")
     p.add_argument("--getup", default=None, help="get-up ONNX (also turns on auto get-up)")
     p.add_argument("--rollover", default=None, help="roll-over ONNX (used when it lands on its back)")
+    p.add_argument("--walk_ref", default=None,
+                   help="reference file the walk was trained with (bigstep: polynomial_coefficients_bigstep.pkl)")
     p.add_argument("--safefall", default=None, help="safe-fall ONNX (runs when a fall starts)")
     p.add_argument("--express", default=None, help="expressive gestures ONNX (Y/B/X in posture)")
     p.add_argument("--lookat", default=None, help="look-at ONNX (RB cycles to it after posture)")
@@ -413,7 +415,7 @@ def main():
     p.add_argument("--cutoff_frequency", type=float, default=None)
     p.add_argument("--save_obs", action="store_true")
     a = p.parse_args()
-    Skills(
+    duck = Skills(
         a.walk,
         a.posture,
         a.sit,
@@ -429,7 +431,14 @@ def main():
         pitch_bias=a.pitch_bias,
         save_obs=a.save_obs,
         cutoff_frequency=a.cutoff_frequency,
-    ).run()
+    )
+    if a.walk_ref:
+        # The gait phase period comes from the reference file the walk imitated.
+        from mini_bdx_runtime.poly_reference_motion import PolyReferenceMotion
+
+        duck.PRM = PolyReferenceMotion(os.path.expanduser(a.walk_ref))
+        print("Walk reference:", a.walk_ref, "steps per gait cycle:", duck.PRM.nb_steps_in_period)
+    duck.run()
 
 
 if __name__ == "__main__":

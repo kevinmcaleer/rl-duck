@@ -72,3 +72,14 @@ python ~/rl-duck/runtime/skills/skills.py \
     --safefall ~/safefall_m8.onnx --express ~/express_m10.onnx --lookat ~/lookat_m11.onnx \
     -p 32 --cutoff_frequency 40
 ```
+
+## Bigger-step walk (walk_m12)
+
+The bigger-step walk imitates its own reference motions (longer, slower,
+higher steps), and the gait phase period comes from that file. Copy
+`polynomial_coefficients_bigstep.pkl` to the Pi and pass it:
+
+```
+python ~/rl-duck/runtime/skills/skills.py --walk ~/walk_m12.onnx \
+    --walk_ref ~/polynomial_coefficients_bigstep.pkl ...
+```

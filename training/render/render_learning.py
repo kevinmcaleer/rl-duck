@@ -40,7 +40,7 @@ POSTURE_SCHEDULE = [
 ENV_CLASSES = {
     "posture": "Posture", "sit": "Sit", "getup": "GetUp", "rollover": "Rollover",
     "stand": "PushStand", "safefall": "SafeFall", "rough": "RoughWalk",
-    "express": "Express", "lookat": "LookAt",
+    "express": "Express", "lookat": "LookAt", "bigstep": "BigStep",
 }
 # Envs that make their own moving commands: don't overwrite them.
 SELF_COMMANDED = ("express", "lookat")
