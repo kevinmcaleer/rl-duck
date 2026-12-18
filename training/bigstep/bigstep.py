@@ -17,6 +17,11 @@ for them (imitation is weighted 1 against alive 20):
 - feet_clearance: when a foot lands, how high it got during that swing,
   above its standing height, up to 5 cm.
 Both pay once per step at touchdown, so standing on one leg earns nothing.
+A touchdown after less than 0.15 s in the air costs (the air-time term goes
+negative) and earns no lift reward: walk_m12c (where every touchdown earned
+a little lift reward, because the standing foot height was measured 1 cm low)
+learned to chatter its feet at 9 steps/s. Lift is now measured from the
+foot's own height at touchdown.
 Imitation is raised to 3. This run continues walk_m6b (a stable walk) at
 action scale 0.25, so the runtime needs no -a change.
 
@@ -83,9 +88,12 @@ class BigStep(joystick.Joystick):
         cfg = self._config
         moving = jp.linalg.norm(info["command"][:3]) > 0.01
         # step() adds dt to feet_air_time before the reward and zeroes it after.
-        air = jp.clip(info["feet_air_time"] - cfg.air_time_min, 0.0,
+        air_time = info["feet_air_time"]
+        air = jp.clip(air_time - cfg.air_time_min, -cfg.air_time_min,
                       cfg.air_time_max - cfg.air_time_min)
         ret["feet_air_time"] = jp.sum(air * first_contact) * moving
-        lift = jp.clip((info["swing_peak"] - self._stance_z) / cfg.clearance_target, 0.0, 1.0)
-        ret["feet_clearance"] = jp.sum(lift * first_contact) * moving
+        foot_z = data.site_xpos[self._feet_site_id][:, 2]
+        lift = jp.clip((info["swing_peak"] - foot_z) / cfg.clearance_target, 0.0, 1.0)
+        long_step = air_time >= cfg.air_time_min
+        ret["feet_clearance"] = jp.sum(lift * first_contact * long_step) * moving
         return ret
