@@ -9,7 +9,18 @@ phase, 5.5 cm lift and up to 10 cm per step, and this env imitates those.
 Everything else is the walk (joystick env, with the rl-duck M1 and M6
 changes). The forward speed range goes up to 0.2 m/s (was 0.15).
 
-Action scale is 0.5 rad (the walk uses 0.25). With 0.25 the policy can move
+Third try (walk_m12c): two rewards that pay directly for big steps, because
+the policy ignored the reference when imitation was the only thing asking
+for them (imitation is weighted 1 against alive 20):
+- feet_air_time: when a foot lands, how long it was in the air beyond 0.15 s
+  (capped at 0.45 s). Pays only when the duck is told to move.
+- feet_clearance: when a foot lands, how high it got during that swing,
+  above its standing height, up to 5 cm.
+Both pay once per step at touchdown, so standing on one leg earns nothing.
+Imitation is raised to 3. This run continues walk_m6b (a stable walk) at
+action scale 0.25, so the runtime needs no -a change.
+
+History: walk_m12/m12b used action scale 0.25/0.5. With 0.25 the policy can move
 each joint at most 0.25 rad from home, but the upstream reference already
 swings the knee through 0.75 rad and these bigger steps through 1.15 rad:
 the first bigger-step run (0.25) gave up on the reference and shuffled with
@@ -21,7 +32,12 @@ its gait phase period comes from it.
 
 from typing import Any, Dict, Optional, Union
 
+import jax
+import jax.numpy as jp
+import mujoco
+import numpy as np
 from ml_collections import config_dict
+from mujoco import mjx
 
 from playground.common.poly_reference_motion import PolyReferenceMotion
 
@@ -33,7 +49,13 @@ REF = "playground/open_duck_mini_v2/data/polynomial_coefficients_bigstep.pkl"
 def default_config() -> config_dict.ConfigDict:
     cfg = joystick.default_config()
     cfg.lin_vel_x = [-0.12, 0.2]
-    cfg.action_scale = 0.5
+    cfg.action_scale = 0.25
+    cfg.reward_config.scales.imitation = 3.0
+    cfg.reward_config.scales.feet_air_time = 60.0
+    cfg.reward_config.scales.feet_clearance = 20.0
+    cfg.air_time_min = 0.15
+    cfg.air_time_max = 0.45
+    cfg.clearance_target = 0.05
     return cfg
 
 
@@ -49,3 +71,21 @@ class BigStep(joystick.Joystick):
     def _post_init(self) -> None:
         super()._post_init()
         self.PRM = PolyReferenceMotion(REF)
+        d = mujoco.MjData(self._mj_model)
+        d.qpos[:] = self._mj_model.keyframe("home").qpos
+        mujoco.mj_forward(self._mj_model, d)
+        self._stance_z = jp.array(d.site_xpos[self._feet_site_id][:, 2])
+
+    def _get_reward(self, data: mjx.Data, action: jax.Array, info: dict[str, Any],
+                    metrics: dict[str, Any], done: jax.Array, first_contact: jax.Array,
+                    contact: jax.Array) -> dict[str, jax.Array]:
+        ret = super()._get_reward(data, action, info, metrics, done, first_contact, contact)
+        cfg = self._config
+        moving = jp.linalg.norm(info["command"][:3]) > 0.01
+        # step() adds dt to feet_air_time before the reward and zeroes it after.
+        air = jp.clip(info["feet_air_time"] - cfg.air_time_min, 0.0,
+                      cfg.air_time_max - cfg.air_time_min)
+        ret["feet_air_time"] = jp.sum(air * first_contact) * moving
+        lift = jp.clip((info["swing_peak"] - self._stance_z) / cfg.clearance_target, 0.0, 1.0)
+        ret["feet_clearance"] = jp.sum(lift * first_contact) * moving
+        return ret
