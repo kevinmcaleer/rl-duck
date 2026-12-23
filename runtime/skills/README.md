@@ -83,3 +83,22 @@ higher steps), and the gait phase period comes from that file. Copy
 python ~/rl-duck/runtime/skills/skills.py --walk ~/walk_m12.onnx \
     --walk_ref ~/polynomial_coefficients_bigstep.pkl ...
 ```
+
+## One-leg stand and jump (oneleg_m13, jump_m14)
+
+- **One leg** (`--oneleg`): in posture, hold the **d-pad left** to lift the
+  left foot, **right** to lift the right foot; let go and it goes back to
+  posture. Needs the `runtime/gamepad` controller, which now also reports the
+  d-pad's left/right. Action scale 0.5.
+- **Jump** (`--jump`): in posture, pull **both triggers** all the way. It hops
+  for 1.5 s (`JUMP_SECONDS`), stands for 1.5 s (`JUMP_SETTLE`), then goes back
+  to posture. The antennas follow the triggers as usual. Action scale 1.0.
+
+Try both with the duck on a soft surface and a hand ready: neither has been
+tried on the real duck.
+
+```
+python ~/rl-duck/runtime/skills/skills.py --walk ~/walk_m6b.onnx \
+    --posture ~/posture_m2.onnx --oneleg ~/oneleg_m13.onnx --jump ~/jump_m14.onnx \
+    -p 32 --cutoff_frequency 40
+```

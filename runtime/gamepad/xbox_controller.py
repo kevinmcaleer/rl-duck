@@ -191,6 +191,8 @@ class XBoxController:
             #         print(f"Button {i} pressed")
 
         up_down = self.p1.get_hat(0)[1]
+        # D-pad left/right (-1 / +1), read directly by runtime/skills (one-leg stand).
+        self.left_right = self.p1.get_hat(0)[0]
         pygame.event.pump()  # process event queue
 
         return (
