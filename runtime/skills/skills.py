@@ -32,8 +32,9 @@ Controls
     Look-at       with --lookat, RB goes walk -> posture -> look-at -> walk;
                   in look-at the left stick says where to look (left/right,
                   up/down), until the camera code feeds set_look_target()
-    One leg       with --oneleg, in posture: hold the d-pad left to lift the
-                  left foot, right to lift the right foot; let go to put it down
+    One leg       with --oneleg, in posture: pull the left trigger all the way to
+                  lift the left foot, the right trigger for the right foot;
+                  let go to put it down
     Jump          with --jump, in posture: pull both triggers all the way to
                   hop for JUMP_SECONDS, then it settles and goes back to posture
     A pause, B sound, X projector, triggers antennas, as before
@@ -95,6 +96,9 @@ ROLLED_SECONDS = 0.5
 UP_UPRIGHTNESS = 0.95  # get-up is done once above this ...
 UP_SECONDS = 1.0  # ... for this long
 GETUP_MIN_SECONDS = 2.0  # and has run at least this long
+RECOVERY_TIMEOUT = 8.0  # s: roll-over or get-up that hasn't finished by then has failed
+RECOVERY_TRIES = 2  # failed recoveries in a row before it stops and pauses
+EXPECTED_IMU_REMAP = "0,1,0, 1,0,0, 0,0,-1"  # Kev's duck (rl-duck runtime/bno085)
 
 
 def gesture_command(name, t, height=0.0):
@@ -158,6 +162,8 @@ class Skills(RLWalk):
         self.tipping_for = 0
         self.gesture = None  # (name, start time) while express plays one
         self.look = np.zeros(2)  # look-at target, -1..1 each
+        self.failed_recoveries = 0
+        self.back_for = 0.0  # time on its back while get-up runs
         self.side = 0.0  # one-leg: +1 lift left foot, -1 right
         self.jump_started = 0.0
 
@@ -201,6 +207,7 @@ class Skills(RLWalk):
         self.fallen_for = 0.0
         self.up_for = 0.0
         self.tipping_for = 0
+        self.back_for = 0.0
         self.skill_started = time.time()
         print(f"Skill: {new}")
         time.sleep(SWITCH_PAUSE)
@@ -247,18 +254,38 @@ class Skills(RLWalk):
                     print("Fall detected")
                     self.switch_skill("getup")
                 return True
-        elif self.skill == "rollover":
-            self.up_for = self.up_for + dt if on_back < ROLLED else 0.0
-            if self.up_for >= ROLLED_SECONDS:
-                print("Rolled over")
-                self.switch_skill("getup")
-                return True
-        elif self.skill == "getup":
-            self.up_for = self.up_for + dt if upright > UP_UPRIGHTNESS else 0.0
+        elif self.skill in ("rollover", "getup"):
             ran = time.time() - self.skill_started
-            if self.up_for >= UP_SECONDS and ran >= GETUP_MIN_SECONDS:
-                print("Back on its feet")
-                self.switch_skill(self.after_getup)
+            if self.skill == "rollover":
+                self.up_for = self.up_for + dt if on_back < ROLLED else 0.0
+                if self.up_for >= ROLLED_SECONDS:
+                    print("Rolled over")
+                    self.switch_skill("getup")
+                    return True
+            else:
+                self.up_for = self.up_for + dt if upright > UP_UPRIGHTNESS else 0.0
+                if self.up_for >= UP_SECONDS and ran >= GETUP_MIN_SECONDS:
+                    print("Back on its feet")
+                    self.failed_recoveries = 0
+                    self.switch_skill(self.after_getup)
+                    return True
+                # Get-up can't stand up from its back: roll over first.
+                self.back_for = self.back_for + dt if on_back > ON_BACK else 0.0
+                if self.back_for >= 1.0 and "rollover" in self.policies:
+                    print("On its back: rolling over first")
+                    self.switch_skill("rollover")
+                    return True
+            if ran > RECOVERY_TIMEOUT:
+                self.failed_recoveries += 1
+                if self.failed_recoveries >= RECOVERY_TRIES:
+                    print(f"{self.skill} failed {RECOVERY_TRIES} times: pausing (A to go on)")
+                    self.failed_recoveries = 0
+                    self.paused = True
+                    self.switch_skill(self.after_getup)
+                    return True
+                print(f"{self.skill} timed out, trying again")
+                nxt = "rollover" if on_back > ON_BACK and "rollover" in self.policies else "getup"
+                self.switch_skill(nxt)
                 return True
         return False
 
@@ -267,6 +294,10 @@ class Skills(RLWalk):
         dt = 1 / self.control_freq
         try:
             print("Starting. RB: walk / posture. LB in posture: sit; LB again: get up.")
+            remap = os.environ.get("DUCK_IMU_REMAP")
+            if "getup" in self.policies and remap is None:
+                print("WARNING: DUCK_IMU_REMAP is not set, so the IMU uses its default axes.")
+                print(f"  On this duck that swaps front/back and left/right. Run: export DUCK_IMU_REMAP=\"{EXPECTED_IMU_REMAP}\"")
             start_t = time.time()
             while True:
                 t = time.time()
@@ -310,17 +341,20 @@ class Skills(RLWalk):
                     self.switch_skill("posture")
                     continue
 
-                lr = getattr(self.xbox_controller, "left_right", 0)
-                if self.skill == "posture" and "oneleg" in self.policies and lr != 0:
-                    self.side = 1.0 if lr < 0 else -1.0
-                    print("One leg:", "left foot up" if lr < 0 else "right foot up")
+                # One trigger pulled fully: one leg (left trigger lifts the left
+                # foot). Both: jump. (The d-pad's left/right trims the IMU pitch.)
+                lt_on, rt_on = left_trigger > 0.9, right_trigger > 0.9
+                both = lt_on and rt_on
+                if (self.skill == "posture" and "oneleg" in self.policies and (lt_on != rt_on)
+                        and min(left_trigger, right_trigger) < 0.2):
+                    self.side = 1.0 if lt_on else -1.0
+                    print("One leg:", "left foot up" if lt_on else "right foot up")
                     self.switch_skill("oneleg")
                     continue
-                if self.skill == "oneleg" and lr == 0:
+                if self.skill == "oneleg" and not both and not (lt_on or rt_on):
                     self.switch_skill("posture")
                     continue
-                if (self.skill == "posture" and "jump" in self.policies
-                        and left_trigger > 0.9 and right_trigger > 0.9):
+                if (self.skill in ("posture", "oneleg") and "jump" in self.policies and both):
                     self.switch_skill("jump")
                     self.jump_started = time.time()
                     continue

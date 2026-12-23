@@ -86,10 +86,10 @@ python ~/rl-duck/runtime/skills/skills.py --walk ~/walk_m12.onnx \
 
 ## One-leg stand and jump (oneleg_m13, jump_m14)
 
-- **One leg** (`--oneleg`): in posture, hold the **d-pad left** to lift the
-  left foot, **right** to lift the right foot; let go and it goes back to
-  posture. Needs the `runtime/gamepad` controller, which now also reports the
-  d-pad's left/right. Action scale 0.5.
+- **One leg** (`--oneleg`): in posture, pull the **left trigger** all the way
+  to lift the left foot, the **right trigger** for the right foot; let go and
+  it goes back to posture. (The d-pad's left/right already trims the IMU pitch
+  bias.) Action scale 0.5.
 - **Jump** (`--jump`): in posture, pull **both triggers** all the way. It hops
   for 1.5 s (`JUMP_SECONDS`), stands for 1.5 s (`JUMP_SETTLE`), then goes back
   to posture. The antennas follow the triggers as usual. Action scale 1.0.
@@ -102,3 +102,17 @@ python ~/rl-duck/runtime/skills/skills.py --walk ~/walk_m6b.onnx \
     --posture ~/posture_m2.onnx --oneleg ~/oneleg_m13.onnx --jump ~/jump_m14.onnx \
     -p 32 --cutoff_frequency 40
 ```
+
+## When recovery fails
+
+Roll-over and get-up now give up after 8 s (`RECOVERY_TIMEOUT`) and try again;
+after 2 failures in a row (`RECOVERY_TRIES`) the duck pauses (press A to go
+on) instead of thrashing until the battery sags. If get-up finds itself on
+its back for a second, it switches to roll-over (get-up alone can't stand up
+from its back).
+
+Auto get-up and roll-over read which way up the duck is from the IMU, so the
+IMU axes must be right: on this duck `export DUCK_IMU_REMAP="0,1,0, 1,0,0, 0,0,-1"`
+(put it in `~/.bashrc`). skills.py warns at start if it isn't set. Without it,
+front/back and left/right are swapped, so lying on its back looks like lying
+on its front and it runs get-up instead of roll-over.
