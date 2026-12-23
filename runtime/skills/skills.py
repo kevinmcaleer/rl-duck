@@ -32,6 +32,10 @@ Controls
     Look-at       with --lookat, RB goes walk -> posture -> look-at -> walk;
                   in look-at the left stick says where to look (left/right,
                   up/down), until the camera code feeds set_look_target()
+    One leg       with --oneleg, in posture: hold the d-pad left to lift the
+                  left foot, right to lift the right foot; let go to put it down
+    Jump          with --jump, in posture: pull both triggers all the way to
+                  hop for JUMP_SECONDS, then it settles and goes back to posture
     A pause, B sound, X projector, triggers antennas, as before
 
 Push-proof standing (stand_m7) takes the posture commands: pass it as
@@ -46,6 +50,9 @@ into the 7-number command:
     sit, getup, rollover, safefall [0, 0, 0, 0, 0, 0, 0]; gait phase fixed (1, 0)
     express  [height, sway, twist, neck, head_pitch, head_yaw, head_roll]
     lookat   [height, look_yaw, look_pitch, 0, 0, 0, 0]; head actions x 1.5 rad
+    oneleg   [0, side, 0, neck, head_pitch, head_yaw, head_roll]; side +1 lifts
+             the left foot, -1 the right; action scale 0.5
+    jump     [0, jump, 0, 0, 0, 0, 0]; jump 1 hops, 0 stands; action scale 1.0
 
 Sit and get-up were trained with an action scale of 1.0 (walk and posture
 0.25), and every policy but the walk was trained with its targets limited to
@@ -70,7 +77,10 @@ from v2_rl_walk_mujoco import HOME_DIR, RLWalk  # noqa: E402
 
 HEIGHT_RATE = 1.0  # height command units per second while the d-pad is held
 SWITCH_PAUSE = 0.3  # s of holding still when switching skill
-ACTION_SCALE = {"sit": 1.0, "getup": 1.0, "rollover": 1.0, "safefall": 1.0}  # others: --action_scale
+ACTION_SCALE = {"sit": 1.0, "getup": 1.0, "rollover": 1.0, "safefall": 1.0,
+                "oneleg": 0.5, "jump": 1.0}  # others: --action_scale
+JUMP_SECONDS = 1.5  # s of jump command per trigger pull
+JUMP_SETTLE = 1.5  # s of standing command after it, before posture
 LOOKAT_HEAD_SCALE = 1.5  # rad: look-at's head actions (5-8) were trained with this
 TIP_UPRIGHTNESS = 0.9  # accel z / |accel| below this (~25 deg) ...
 TIP_RATE = 1.0  # ... while the gyro reads above this (rad/s): a fall has started
@@ -118,7 +128,8 @@ def gesture_command(name, t, height=0.0):
 class Skills(RLWalk):
     def __init__(
         self, walk_onnx, posture_onnx=None, sit_onnx=None, getup_onnx=None, rollover_onnx=None,
-        safefall_onnx=None, express_onnx=None, lookat_onnx=None, **kwargs,
+        safefall_onnx=None, express_onnx=None, lookat_onnx=None, oneleg_onnx=None,
+        jump_onnx=None, **kwargs,
     ):
         super().__init__(walk_onnx, commands=True, **kwargs)
         self.policies = {"walk": self.policy}
@@ -130,6 +141,8 @@ class Skills(RLWalk):
             ("safefall", safefall_onnx),
             ("express", express_onnx),
             ("lookat", lookat_onnx),
+            ("oneleg", oneleg_onnx),
+            ("jump", jump_onnx),
         ):
             if path:
                 self.policies[name] = OnnxInfer(path, awd=True)
@@ -145,6 +158,8 @@ class Skills(RLWalk):
         self.tipping_for = 0
         self.gesture = None  # (name, start time) while express plays one
         self.look = np.zeros(2)  # look-at target, -1..1 each
+        self.side = 0.0  # one-leg: +1 lift left foot, -1 right
+        self.jump_started = 0.0
 
     def set_look_target(self, yaw, pitch):
         """Where to look, -1..1 each: yaw left (+) / right, pitch up (+) / down.
@@ -199,7 +214,7 @@ class Skills(RLWalk):
             return False
         upright = accel[2] / norm
         on_back = accel[0] / norm  # +1 when the forward axis points up
-        standing = ("walk", "posture", "express", "lookat")
+        standing = ("walk", "posture", "express", "lookat", "oneleg", "jump")
         if self.skill in standing and "safefall" in self.policies:
             tipping = upright < TIP_UPRIGHTNESS and np.linalg.norm(gyro) > TIP_RATE
             self.tipping_for = self.tipping_for + 1 if tipping else 0
@@ -294,6 +309,24 @@ class Skills(RLWalk):
                 if self.skill == "express" and self.gesture is None:
                     self.switch_skill("posture")
                     continue
+
+                lr = getattr(self.xbox_controller, "left_right", 0)
+                if self.skill == "posture" and "oneleg" in self.policies and lr != 0:
+                    self.side = 1.0 if lr < 0 else -1.0
+                    print("One leg:", "left foot up" if lr < 0 else "right foot up")
+                    self.switch_skill("oneleg")
+                    continue
+                if self.skill == "oneleg" and lr == 0:
+                    self.switch_skill("posture")
+                    continue
+                if (self.skill == "posture" and "jump" in self.policies
+                        and left_trigger > 0.9 and right_trigger > 0.9):
+                    self.switch_skill("jump")
+                    self.jump_started = time.time()
+                    continue
+                if self.skill == "jump" and time.time() - self.jump_started > JUMP_SECONDS + JUMP_SETTLE:
+                    self.switch_skill("posture")
+                    continue
                 if b.X.triggered and self.duck_config.projector and not gestures:
                     self.projector.switch()
                 if b.B.triggered and self.duck_config.speaker and not gestures:
@@ -314,6 +347,11 @@ class Skills(RLWalk):
                     commands[0:3] = [self.height, 0.0, 0.0]
                 elif self.skill in ("sit", "getup", "rollover", "safefall"):
                     commands[:] = 0.0
+                elif self.skill == "oneleg":
+                    commands[0:3] = [0.0, self.side, 0.0]
+                elif self.skill == "jump":
+                    hop = time.time() - self.jump_started < JUMP_SECONDS
+                    commands[:] = [0.0, 1.0 if hop else 0.0, 0, 0, 0, 0, 0]
                 elif self.skill == "express":
                     name, started = self.gesture
                     cmd = gesture_command(name, time.time() - started, self.height)
@@ -405,6 +443,8 @@ def main():
     p.add_argument("--safefall", default=None, help="safe-fall ONNX (runs when a fall starts)")
     p.add_argument("--express", default=None, help="expressive gestures ONNX (Y/B/X in posture)")
     p.add_argument("--lookat", default=None, help="look-at ONNX (RB cycles to it after posture)")
+    p.add_argument("--oneleg", default=None, help="one-leg ONNX (d-pad left/right in posture)")
+    p.add_argument("--jump", default=None, help="jump ONNX (both triggers in posture)")
     p.add_argument("--duck_config_path", default=f"{HOME_DIR}/duck_config.json")
     p.add_argument("-a", "--action_scale", type=float, default=0.25)
     p.add_argument("-p", type=int, default=30)
@@ -424,6 +464,8 @@ def main():
         a.safefall,
         a.express,
         a.lookat,
+        a.oneleg,
+        a.jump,
         duck_config_path=a.duck_config_path,
         action_scale=a.action_scale,
         pid=[a.p, a.i, a.d],

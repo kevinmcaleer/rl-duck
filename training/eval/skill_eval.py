@@ -2,7 +2,7 @@
 
     JAX_PLATFORMS=cpu uv run python skill_eval.py ENV SECONDS a.onnx [b.onnx ...]
 
-ENV is stand, safefall, rough, express or lookat (installed in the
+ENV is stand, safefall, rough, express, lookat, oneleg or jump (installed in the
 Playground clone this runs in). For each policy it prints:
   fell      - ducks whose episode ended (fell over) within SECONDS
   head hit  - safefall: ducks whose head or neck touched the floor
@@ -19,7 +19,7 @@ import numpy as np
 import onnxruntime as ort
 
 CLASSES = {"stand": "PushStand", "safefall": "SafeFall", "rough": "RoughWalk",
-           "express": "Express", "lookat": "LookAt"}
+           "express": "Express", "lookat": "LookAt", "oneleg": "OneLeg", "jump": "Jump"}
 N = 64
 name, seconds = sys.argv[1], float(sys.argv[2])
 env = getattr(importlib.import_module(f"playground.open_duck_mini_v2.{name}"), CLASSES[name])()
@@ -36,6 +36,10 @@ for f in sys.argv[3:]:
     for t in range(steps):
         if name == "rough":
             s.info["command"] = jp.broadcast_to(jp.array([0.1, 0, 0, 0, 0, 0, 0.0]), (N, 7))
+        if name in ("oneleg", "jump"):
+            # Always asking for the trick: oneleg lifts the left foot in half the ducks, the right in the rest.
+            side = jp.where(jp.arange(N) < N // 2, 1.0, -1.0) if name == "oneleg" else jp.ones(N)
+            s.info["command"] = jp.zeros((N, 7)).at[:, 1].set(side)
         obs = np.asarray(s.obs["state"], np.float32)
         a = np.concatenate([sess.run(None, {inp: o[None]})[0] for o in obs])
         s = step(s, jp.asarray(a))
