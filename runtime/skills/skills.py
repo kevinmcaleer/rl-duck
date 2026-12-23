@@ -95,6 +95,9 @@ ROLLED_SECONDS = 0.5
 UP_UPRIGHTNESS = 0.95  # get-up is done once above this ...
 UP_SECONDS = 1.0  # ... for this long
 GETUP_MIN_SECONDS = 2.0  # and has run at least this long
+RECOVERY_TIMEOUT = 8.0  # s: roll-over or get-up that hasn't finished by then has failed
+RECOVERY_TRIES = 2  # failed recoveries in a row before it stops and pauses
+EXPECTED_IMU_REMAP = "0,1,0, 1,0,0, 0,0,-1"  # Kev's duck (rl-duck runtime/bno085)
 
 
 def gesture_command(name, t, height=0.0):
@@ -158,6 +161,8 @@ class Skills(RLWalk):
         self.tipping_for = 0
         self.gesture = None  # (name, start time) while express plays one
         self.look = np.zeros(2)  # look-at target, -1..1 each
+        self.failed_recoveries = 0
+        self.back_for = 0.0  # time on its back while get-up runs
         self.side = 0.0  # one-leg: +1 lift left foot, -1 right
         self.jump_started = 0.0
 
@@ -201,6 +206,7 @@ class Skills(RLWalk):
         self.fallen_for = 0.0
         self.up_for = 0.0
         self.tipping_for = 0
+        self.back_for = 0.0
         self.skill_started = time.time()
         print(f"Skill: {new}")
         time.sleep(SWITCH_PAUSE)
@@ -247,18 +253,38 @@ class Skills(RLWalk):
                     print("Fall detected")
                     self.switch_skill("getup")
                 return True
-        elif self.skill == "rollover":
-            self.up_for = self.up_for + dt if on_back < ROLLED else 0.0
-            if self.up_for >= ROLLED_SECONDS:
-                print("Rolled over")
-                self.switch_skill("getup")
-                return True
-        elif self.skill == "getup":
-            self.up_for = self.up_for + dt if upright > UP_UPRIGHTNESS else 0.0
+        elif self.skill in ("rollover", "getup"):
             ran = time.time() - self.skill_started
-            if self.up_for >= UP_SECONDS and ran >= GETUP_MIN_SECONDS:
-                print("Back on its feet")
-                self.switch_skill(self.after_getup)
+            if self.skill == "rollover":
+                self.up_for = self.up_for + dt if on_back < ROLLED else 0.0
+                if self.up_for >= ROLLED_SECONDS:
+                    print("Rolled over")
+                    self.switch_skill("getup")
+                    return True
+            else:
+                self.up_for = self.up_for + dt if upright > UP_UPRIGHTNESS else 0.0
+                if self.up_for >= UP_SECONDS and ran >= GETUP_MIN_SECONDS:
+                    print("Back on its feet")
+                    self.failed_recoveries = 0
+                    self.switch_skill(self.after_getup)
+                    return True
+                # Get-up can't stand up from its back: roll over first.
+                self.back_for = self.back_for + dt if on_back > ON_BACK else 0.0
+                if self.back_for >= 1.0 and "rollover" in self.policies:
+                    print("On its back: rolling over first")
+                    self.switch_skill("rollover")
+                    return True
+            if ran > RECOVERY_TIMEOUT:
+                self.failed_recoveries += 1
+                if self.failed_recoveries >= RECOVERY_TRIES:
+                    print(f"{self.skill} failed {RECOVERY_TRIES} times: pausing (A to go on)")
+                    self.failed_recoveries = 0
+                    self.paused = True
+                    self.switch_skill(self.after_getup)
+                    return True
+                print(f"{self.skill} timed out, trying again")
+                nxt = "rollover" if on_back > ON_BACK and "rollover" in self.policies else "getup"
+                self.switch_skill(nxt)
                 return True
         return False
 
@@ -267,6 +293,10 @@ class Skills(RLWalk):
         dt = 1 / self.control_freq
         try:
             print("Starting. RB: walk / posture. LB in posture: sit; LB again: get up.")
+            remap = os.environ.get("DUCK_IMU_REMAP")
+            if "getup" in self.policies and remap is None:
+                print("WARNING: DUCK_IMU_REMAP is not set, so the IMU uses its default axes.")
+                print(f"  On this duck that swaps front/back and left/right. Run: export DUCK_IMU_REMAP=\"{EXPECTED_IMU_REMAP}\"")
             start_t = time.time()
             while True:
                 t = time.time()
