@@ -86,10 +86,10 @@ python ~/rl-duck/runtime/skills/skills.py --walk ~/walk_m12.onnx \
 
 ## One-leg stand and jump (oneleg_m13, jump_m14)
 
-- **One leg** (`--oneleg`): in posture, hold the **d-pad left** to lift the
-  left foot, **right** to lift the right foot; let go and it goes back to
-  posture. Needs the `runtime/gamepad` controller, which now also reports the
-  d-pad's left/right. Action scale 0.5.
+- **One leg** (`--oneleg`): in posture, pull the **left trigger** all the way
+  to lift the left foot, the **right trigger** for the right foot; let go and
+  it goes back to posture. (The d-pad's left/right already trims the IMU pitch
+  bias.) Action scale 0.5.
 - **Jump** (`--jump`): in posture, pull **both triggers** all the way. It hops
   for 1.5 s (`JUMP_SECONDS`), stands for 1.5 s (`JUMP_SETTLE`), then goes back
   to posture. The antennas follow the triggers as usual. Action scale 1.0.

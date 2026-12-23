@@ -32,8 +32,9 @@ Controls
     Look-at       with --lookat, RB goes walk -> posture -> look-at -> walk;
                   in look-at the left stick says where to look (left/right,
                   up/down), until the camera code feeds set_look_target()
-    One leg       with --oneleg, in posture: hold the d-pad left to lift the
-                  left foot, right to lift the right foot; let go to put it down
+    One leg       with --oneleg, in posture: pull the left trigger all the way to
+                  lift the left foot, the right trigger for the right foot;
+                  let go to put it down
     Jump          with --jump, in posture: pull both triggers all the way to
                   hop for JUMP_SECONDS, then it settles and goes back to posture
     A pause, B sound, X projector, triggers antennas, as before
@@ -340,17 +341,20 @@ class Skills(RLWalk):
                     self.switch_skill("posture")
                     continue
 
-                lr = getattr(self.xbox_controller, "left_right", 0)
-                if self.skill == "posture" and "oneleg" in self.policies and lr != 0:
-                    self.side = 1.0 if lr < 0 else -1.0
-                    print("One leg:", "left foot up" if lr < 0 else "right foot up")
+                # One trigger pulled fully: one leg (left trigger lifts the left
+                # foot). Both: jump. (The d-pad's left/right trims the IMU pitch.)
+                lt_on, rt_on = left_trigger > 0.9, right_trigger > 0.9
+                both = lt_on and rt_on
+                if (self.skill == "posture" and "oneleg" in self.policies and (lt_on != rt_on)
+                        and min(left_trigger, right_trigger) < 0.2):
+                    self.side = 1.0 if lt_on else -1.0
+                    print("One leg:", "left foot up" if lt_on else "right foot up")
                     self.switch_skill("oneleg")
                     continue
-                if self.skill == "oneleg" and lr == 0:
+                if self.skill == "oneleg" and not both and not (lt_on or rt_on):
                     self.switch_skill("posture")
                     continue
-                if (self.skill == "posture" and "jump" in self.policies
-                        and left_trigger > 0.9 and right_trigger > 0.9):
+                if (self.skill in ("posture", "oneleg") and "jump" in self.policies and both):
                     self.switch_skill("jump")
                     self.jump_started = time.time()
                     continue
