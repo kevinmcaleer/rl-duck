@@ -1,0 +1,16 @@
+[project]
+name = "duckgym"
+version = "0.1.0"
+description = "Train the Open Duck Mini v2 walking policy on a Mac, with CPU MuJoCo and PyTorch"
+requires-python = ">=3.10"
+dependencies = [
+    "mujoco>=3.2",
+    "numpy>=1.26",
+    "torch>=2.2",
+    "onnx>=1.15",
+    "onnxruntime>=1.18",
+    "tensorboard>=2.15",
+]
+
+[tool.uv]
+package = false
