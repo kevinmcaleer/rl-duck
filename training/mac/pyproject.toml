@@ -1,0 +1,20 @@
+[project]
+name = "duckmac"
+version = "0.1.0"
+description = "Train Open Duck Mini policies on a Mac (Apple silicon): MuJoCo batch physics + PyTorch PPO"
+requires-python = ">=3.11"
+dependencies = [
+    "mujoco>=4.2",        # mujoco.batch: thousands of ducks on the CPU cores
+    "numpy",
+    "torch>=2.4",         # PPO learner on the Mac's GPU (MPS)
+    "onnx",
+    "onnxruntime",
+    "pillow",             # rough-ground height field
+]
+
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["duckmac", "duckmac.envs"]
