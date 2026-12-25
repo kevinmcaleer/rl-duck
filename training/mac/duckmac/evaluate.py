@@ -19,7 +19,7 @@ import numpy as np
 from . import envs
 
 
-def evaluate(env, policy_path: str, seconds: float, seed: int) -> dict:
+def evaluate(env, policy_path: str, seconds: float, seed: int, command=None) -> dict:
     import torch
 
     from .networks import ActorCritic
@@ -30,6 +30,10 @@ def evaluate(env, policy_path: str, seconds: float, seed: int) -> dict:
     import_onnx(policy_path, net)  # checked against onnxruntime on load
     env.rng = np.random.default_rng(seed)
     env.reset(np.arange(env.n))
+    if command is not None:
+        env.command[:] = command
+        env.reset(np.arange(env.n))  # first observation with the fixed command
+        env.command[:] = command
     obs, _ = env.observe_all()
     fell = np.zeros(env.n, bool)
     alive_reward = np.zeros(env.n)
@@ -39,6 +43,9 @@ def evaluate(env, policy_path: str, seconds: float, seed: int) -> dict:
         with torch.no_grad():
             act = net.deterministic(torch.from_numpy(obs)).numpy()
         obs, _, r, done, trunc, info = env.step(act)
+        if command is not None:  # hold the command (also after a fall resets a duck)
+            env.command[:] = command
+            obs[:, 6:13] = command
         fell |= done & ~trunc
         alive_reward += np.where(fell, 0.0, r)
         for k, v in info["reward_terms"].items():
@@ -57,18 +64,30 @@ def main(argv=None) -> None:
     p.add_argument("--ducks", type=int, default=256)
     p.add_argument("--seconds", type=float, default=20.0)
     p.add_argument("--seed", type=int, default=1)
+    p.add_argument("--command", nargs=7, type=float, metavar="C",
+                   help="hold one command, e.g. 0.1 0 0 0 0 0 0 (default: random, as in training)")
+    p.add_argument("--runpod", action="store_true",
+                   help="score as training/eval/walk_balance.py does on RunPod: command 0.1 0 0 0 0 0 0, "
+                        "no physics randomization, 64 ducks")
     p.add_argument("--playground")
     p.add_argument("--set", nargs="*", default=[], metavar="KEY=VALUE")
     a = p.parse_args(argv)
     cls = envs.make(a.env)
-    cfg = cls.default_config().override(a.set)
+    cfg = cls.default_config()
+    if a.runpod:
+        cfg.randomize.enable = False
+        a.command = a.command or [0.1, 0, 0, 0, 0, 0, 0]
+        a.ducks = 64
+    cfg.override(a.set)
     cfg.episode_length = 10**9  # one long episode; a fall ends it
     env = cls(a.ducks, cfg, playground=a.playground, seed=a.seed)
     files = [f for pat in a.policies for f in sorted(glob.glob(pat)) or [pat]]
-    print(f"{a.env}: {a.ducks} ducks, {a.seconds:.0f} s each, random commands and pushes")
+    what = f"command {a.command}" if a.command else "random commands"
+    rand = "randomized physics" if cfg.randomize.enable else "no physics randomization"
+    print(f"{a.env}: {a.ducks} ducks, {a.seconds:.0f} s each, {what}, pushes, {rand}")
     for f in files:
         # ducks that fell stop being scored but keep stepping (they reset)
-        res = evaluate(env, f, a.seconds, a.seed)
+        res = evaluate(env, f, a.seconds, a.seed, a.command)
         top = ", ".join(f"{k} {v:.3g}" for k, v in res["terms"].items())
         print(f"{f}\n    fell {res['fell']:.0%}  reward/s {res['reward_per_s']:.2f}  [{top}]")
 
