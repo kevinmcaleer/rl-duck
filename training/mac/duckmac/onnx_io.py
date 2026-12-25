@@ -50,12 +50,12 @@ def export_onnx(net: ActorCritic, path: str | Path) -> None:
 def _initializers(model) -> dict[str, np.ndarray]:
     from onnx import numpy_helper
 
-    out = {i.name: numpy_helper.to_array(i) for i in model.graph.initializer}
+    out = {i.name: np.array(numpy_helper.to_array(i)) for i in model.graph.initializer}
     for node in model.graph.node:  # tf2onnx sometimes stores weights as Constant nodes
         if node.op_type == "Constant":
             for a in node.attribute:
                 if a.name == "value":
-                    out[node.output[0]] = numpy_helper.to_array(a.t)
+                    out[node.output[0]] = np.array(numpy_helper.to_array(a.t))
     return out
 
 
