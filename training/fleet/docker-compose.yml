@@ -1,0 +1,13 @@
+services:
+  duckfleet:
+    build: .
+    image: duckfleet:latest
+    container_name: duckfleet
+    ports:
+      - "8642:8642"
+    environment:
+      # Optional: set a token and every Mac/browser must send it to change anything.
+      FLEET_TOKEN: ${FLEET_TOKEN:-}
+    volumes:
+      - ./data:/data
+    restart: unless-stopped

@@ -114,3 +114,9 @@ Copy the newest `.onnx` to the Pi as before (see the runtime notes), e.g.
 ```bash
 scp checkpoints/walk_mac1/<newest>.onnx kev@bdx01:~/policies/walk_mac1.onnx
 ```
+
+## Several Macs at once
+
+`python -m duckmac.fleet` shares one job queue across all your Macs, with a
+dashboard showing the queue, the results of a standard test track, and what
+each Mac is doing. The server runs in Docker. See `training/fleet/README.md`.
