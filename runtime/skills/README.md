@@ -11,6 +11,42 @@ python ~/rl-duck/runtime/skills/skills.py \
     --sit ~/sit_m3.onnx --getup ~/getup_m4b.onnx -p 32 --cutoff_frequency 40
 ```
 
+## No Xbox pad: drive it from the terminal
+
+If no gamepad is connected, `skills.py` says so and takes keys from the
+terminal it runs in (an SSH session works). Pass `--keyboard` to use the keys
+even with a pad connected. A terminal only sends presses, not releases, so the
+arrow keys step a speed up or down and it stays until you change it or press
+`s`. Switching between walk and posture puts every speed back to 0.
+
+| Key | Does |
+|---|---|
+| `g` | get up now (rolls over first if on its back; needs `--getup`, and `--rollover` for its back) |
+| space or `a` | pause / unpause (Xbox A) |
+| `s` | stop: every speed and head position back to 0 |
+| arrows | walk: up/down faster forward/back, left/right turn; posture: head pitch and yaw |
+| `[` `]` | walk: sideways; posture: head roll |
+| `i` `k` | neck up / down |
+| `r` / `l` | RB (walk / posture) / LB (sit, get up from sitting, faster gait) |
+| `+` `-` | d-pad up / down (taller / lower in posture, gait frequency in walk) |
+| `,` `.` | IMU pitch trim -/+ 0.5 deg |
+| `b` `x` `y` | B, X, Y as on the pad |
+| `z` `c` | left / right trigger on / off (one leg) |
+| `j` | both triggers for a moment (jump) |
+| `h` | show the keys |
+| Ctrl-C | stop and turn off |
+
+To get it up from face down:
+
+```
+python ~/rl-duck/runtime/skills/skills.py --walk ~/policies/walk_m1.onnx \
+    --getup ~/policies/getup_m4b.onnx --rollover ~/policies/rollover_m5.onnx -p 32
+```
+
+Lying down for half a second already starts the auto get-up once it is
+unpaused; `g` starts it at once. If the SSH connection drops, the script stops
+with it.
+
 It needs the gamepad fix from `runtime/gamepad`, which adds neck control on the
 right stick.
 

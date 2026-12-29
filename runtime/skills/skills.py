@@ -39,6 +39,10 @@ Controls
                   hop for JUMP_SECONDS, then it settles and goes back to posture
     A pause, B sound, X projector, triggers antennas, as before
 
+No Xbox pad? With no gamepad found (or with --keyboard) it is driven from the
+terminal it runs in, over SSH too: see keyboard_controller.py, or press h.
+g gets the duck up (rolling over first if it is on its back).
+
 Push-proof standing (stand_m7) takes the posture commands: pass it as
 --posture. The rough-ground walk (walk_m9) is a walk: pass it as --walk.
 
@@ -67,6 +71,8 @@ import time
 
 import numpy as np
 
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
 RUNTIME = os.environ.get("DUCK_RUNTIME", os.path.expanduser("~/Open_Duck_Mini_Runtime"))
 SCRIPTS = os.path.join(RUNTIME, "scripts")
 sys.path.insert(0, SCRIPTS)
@@ -74,7 +80,9 @@ os.chdir(SCRIPTS)  # the walk script loads its files relative to scripts/
 
 from mini_bdx_runtime.onnx_infer import OnnxInfer  # noqa: E402
 from mini_bdx_runtime.rl_utils import make_action_dict  # noqa: E402
+import v2_rl_walk_mujoco  # noqa: E402
 from v2_rl_walk_mujoco import HOME_DIR, RLWalk  # noqa: E402
+from keyboard_controller import KeyboardController, have_joystick  # noqa: E402
 
 HEIGHT_RATE = 1.0  # height command units per second while the d-pad is held
 SWITCH_PAUSE = 0.3  # s of holding still when switching skill
@@ -289,6 +297,29 @@ class Skills(RLWalk):
                 return True
         return False
 
+    def handle_request(self):
+        """Keyboard-only actions (no Xbox button for these). True if it switched."""
+        take = getattr(self.xbox_controller, "take_request", None)
+        req = take() if take else None
+        if req == "pause":
+            self.paused = True
+            print("PAUSE")
+        elif req == "getup":
+            if "getup" not in self.policies:
+                print("No get-up policy: start with --getup (and --rollover for its back)")
+                return False
+            if self.skill in ("walk", "posture", "express", "lookat", "oneleg", "jump", "sit"):
+                self.after_getup = "posture" if "posture" in self.policies else "walk"
+            self.gesture = None
+            self.failed_recoveries = 0
+            if self.paused:
+                self.paused = False
+                print("UNPAUSE")
+            print("Get up (rolls over first if it is on its back)")
+            self.switch_skill("getup")
+            return True
+        return False
+
     def run(self):
         i = 0
         dt = 1 / self.control_freq
@@ -305,6 +336,8 @@ class Skills(RLWalk):
                     self.xbox_controller.get_last_command()
                 )
                 b = self.buttons
+                if self.handle_request():
+                    continue
 
                 if b.RB.triggered and "posture" in self.policies and self.skill in ("walk", "posture", "lookat"):
                     self.switch_skill()
@@ -488,7 +521,14 @@ def main():
     p.add_argument("--pitch_bias", type=float, default=0, help="deg")
     p.add_argument("--cutoff_frequency", type=float, default=None)
     p.add_argument("--save_obs", action="store_true")
+    p.add_argument("--keyboard", action="store_true",
+                   help="drive from this terminal even if an Xbox pad is connected")
     a = p.parse_args()
+    if a.keyboard or not have_joystick():
+        if not a.keyboard:
+            print("No Xbox pad found: using keyboard control in this terminal")
+        # RLWalk makes its controller from this name when it starts.
+        v2_rl_walk_mujoco.XBoxController = KeyboardController
     duck = Skills(
         a.walk,
         a.posture,
@@ -514,6 +554,8 @@ def main():
 
         duck.PRM = PolyReferenceMotion(os.path.expanduser(a.walk_ref))
         print("Walk reference:", a.walk_ref, "steps per gait cycle:", duck.PRM.nb_steps_in_period)
+    if isinstance(duck.xbox_controller, KeyboardController):
+        duck.xbox_controller.imu = duck.imu  # , and . trim the pitch bias
     duck.run()
 
 
