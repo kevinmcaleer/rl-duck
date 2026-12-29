@@ -39,7 +39,7 @@ arrow keys step a speed up or down and it stays until you change it or press
 To get it up from face down:
 
 ```
-python ~/rl-duck/runtime/skills/skills.py --walk ~/policies/walk_m1.onnx \
+python ~/rl-duck/runtime/skills/skills.py --walk ~/policies/walk_m6b.onnx \
     --getup ~/policies/getup_m4b.onnx --rollover ~/policies/rollover_m5.onnx -p 32
 ```
 
