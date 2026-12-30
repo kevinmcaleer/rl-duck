@@ -50,6 +50,11 @@ To try the page without the duck: `python calibrate.py --sim`.
 Options: `--port /dev/ttyACM0`, `--http 8000`, `--config ~/duck_config.json`,
 `--limits ~/duck_joint_limits.json`.
 
+Each row in the joint list has a torque switch: **ON** holds that servo where it
+is, **off** lets it go limp. Any number can be on at once. A joint outside its
+MIN/MAX can still be switched on: it holds where it is, and a move or pose takes
+it back inside slowly.
+
 ## For each joint
 
 Click a joint in the list (or click its part on the 3D duck, or use the up and

@@ -218,9 +218,10 @@ class Calibrator:
             q = self.joint_pos(n)
             lo, hi = self.limits[n]
             if not (lo - 0.02 <= q <= hi + 0.02):
-                raise RuntimeError(
-                    f"{n} is at {math.degrees(q):.0f} deg, outside its safe range "
-                    f"{math.degrees(lo):.0f}..{math.degrees(hi):.0f}. Move it inside by hand first.")
+                # Holding still is safe; any move from here is pulled back inside MIN/MAX, slowly.
+                self.log(f"{n}: note, it is at {math.degrees(q):.0f} deg, outside MIN/MAX "
+                         f"{math.degrees(lo):.0f}..{math.degrees(hi):.0f}. It holds here; a move or pose "
+                         "takes it back inside.")
             saved = {
                 "acc": self.bus.read(sid, ft.ACCELERATION, 1)[0],
                 "speed": self.bus.read_u16(sid, ft.GOAL_SPEED),

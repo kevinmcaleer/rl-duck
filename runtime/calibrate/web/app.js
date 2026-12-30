@@ -362,8 +362,16 @@ function render() {
     list.innerHTML = GROUPS.map(([g, names]) => `<div class="group">${g}</div>` + names.map((n) =>
       `<div class="joint" data-j="${n}"><span class="id">${by[n].id}</span>
         <div><span class="name">${nice(n)}</span><span class="held"></span><div class="barbox"></div></div>
-        <span class="deg"></span></div>`).join("")).join("");
+        <span class="deg"></span>
+        <button class="tq" title="Torque on (hold here) / off (limp)"><i></i><span></span></button></div>`).join("")).join("");
     list.addEventListener("pointerdown", (e) => {
+      const tq = e.target.closest(".tq");
+      if (tq) {
+        e.stopPropagation();
+        const n = tq.closest(".joint").dataset.j;
+        api(state.joints.find((x) => x.name === n).held ? "release" : "hold", { joint: n });
+        return;
+      }
       const row = e.target.closest(".joint");
       if (row) select(row.dataset.j);
     });
@@ -371,7 +379,9 @@ function render() {
   for (const row of list.querySelectorAll(".joint")) {
     const j = by[row.dataset.j];
     row.className = `joint ${rowClass(j)} ${j.name === selected ? "sel" : ""}`;
-    row.querySelector(".held").textContent = j.held ? "TORQUE ON" : "";
+    row.querySelector(".held").textContent = "";
+    row.querySelector(".tq").classList.toggle("on", j.held);
+    row.querySelector(".tq span").textContent = j.held ? "ON" : "off";
     row.querySelector(".barbox").innerHTML = bar(j);
     row.querySelector(".deg").textContent = j.status ? fmt(j.q) : "no reply";
   }
