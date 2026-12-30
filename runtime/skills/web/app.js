@@ -1,0 +1,268 @@
+import * as THREE from "three";
+import { OrbitControls } from "./vendor/OrbitControls.js";
+
+// Same model and joint conventions as the calibration page (runtime/calibrate/web).
+const DEG = 180 / Math.PI;
+const COLORS = {
+  walk: "#4fd18b", posture: "#6cb6ff", sit: "#c792ea", getup: "#ffb347", rollover: "#ff9f6b",
+  safefall: "#ff5d5d", express: "#f78fb3", lookat: "#7fdbca", oneleg: "#ffd166", jump: "#ffe66d",
+};
+const NAMES = {
+  walk: "Walk", posture: "Posture", sit: "Sit", getup: "Get up", rollover: "Roll over",
+  safefall: "Safe fall", express: "Gesture", lookat: "Look at", oneleg: "One leg", jump: "Jump",
+};
+const HEAD = [["neck", "rad"], ["head pitch", "rad"], ["head yaw", "rad"], ["head roll", "rad"]];
+// What the 7 command numbers mean in each skill (skills.py docstring), [label, unit or "", range]
+const CMDS = {
+  walk: [["forward", "m/s", 0.2], ["sideways", "m/s", 0.2], ["turn", "rad/s", 1], ...HEAD.map((h) => [...h, 1])],
+  posture: [["height", "", 1], null, null, ...HEAD.map((h) => [...h, 1])],
+  express: [["height", "", 1], ["sway", "", 1], ["twist", "", 1], ...HEAD.map((h) => [...h, 1])],
+  lookat: [["height", "", 1], ["look left/right", "", 1], ["look up/down", "", 1]],
+  oneleg: [null, ["side (+ left foot up)", "", 1], null, ...HEAD.map((h) => [...h, 1])],
+  jump: [null, ["jump", "", 1]],
+};
+
+let state = null, prevQ = null, nextQ = null, gotAt = 0, lastSeq = 0;
+
+// ---------------------------------------------------------------- 3D scene
+const canvas = document.getElementById("c");
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.setPixelRatio(window.devicePixelRatio);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x15171c);
+THREE.Object3D.DEFAULT_UP.set(0, 0, 1);
+const camera = new THREE.PerspectiveCamera(35, 1, 0.01, 10);
+camera.up.set(0, 0, 1);
+camera.position.set(0.85, 0.65, 0.42);
+const controls = new OrbitControls(camera, canvas);
+controls.target.set(0, 0, 0.17);
+controls.update();
+scene.add(new THREE.HemisphereLight(0xffffff, 0x334455, 1.6));
+const sun = new THREE.DirectionalLight(0xffffff, 1.6);
+sun.position.set(1, -0.6, 1.5);
+scene.add(sun);
+const grid = new THREE.GridHelper(1, 20, 0x3a404d, 0x262a33);
+grid.rotation.x = Math.PI / 2;
+scene.add(grid);
+
+function resize() {
+  const r = canvas.parentElement.getBoundingClientRect();
+  renderer.setSize(r.width, r.height, false);
+  camera.aspect = r.width / r.height;
+  camera.updateProjectionMatrix();
+}
+window.addEventListener("resize", resize);
+
+const VIEWS = { front: [1.05, 0, 0.3], back: [-1.05, 0, 0.3], side: [0, 1.05, 0.3], quarter: [0.85, 0.65, 0.42] };
+document.querySelectorAll("#views button").forEach((b) => b.addEventListener("click", () => {
+  camera.position.fromArray(VIEWS[b.dataset.view]);
+  controls.target.set(0, 0, 0.17);
+  controls.update();
+}));
+
+const mjQuat = (q) => new THREE.Quaternion(q[1], q[2], q[3], q[0]);
+const b64 = (s, T) => { const b = Uint8Array.from(atob(s), (c) => c.charCodeAt(0)); return new T(b.buffer); };
+
+function buildDuck(model, geoms, makeMaterial) {
+  const root = new THREE.Group();
+  const body = new THREE.Group(); // tilt goes here, root only lifts it onto the floor
+  root.add(body);
+  body.position.fromArray(model.base.pos);
+  const baseQ = mjQuat(model.base.quat);
+  body.quaternion.copy(baseQ);
+  const content = [], joints = {}, meshes = [];
+  model.bodies.forEach((b, i) => {
+    const parent = b.parent < 0 ? body : content[b.parent];
+    const g = new THREE.Group();
+    g.position.fromArray(b.pos);
+    g.quaternion.copy(mjQuat(b.quat));
+    parent.add(g);
+    let c = g;
+    if (b.joint) {
+      const pivot = new THREE.Group();
+      pivot.position.fromArray(b.joint.pos);
+      const rot = new THREE.Group();
+      const inner = new THREE.Group();
+      inner.position.fromArray(b.joint.pos).negate();
+      g.add(pivot); pivot.add(rot); rot.add(inner);
+      c = inner;
+      joints[b.joint.name] = { rot, axis: new THREE.Vector3().fromArray(b.joint.axis).normalize() };
+    }
+    content[i] = c;
+    for (const geo of b.geoms) {
+      const mesh = new THREE.Mesh(geoms[geo.mesh], makeMaterial(geo));
+      mesh.position.fromArray(geo.pos);
+      mesh.quaternion.copy(mjQuat(geo.quat));
+      mesh.userData.joint = b.joint ? b.joint.name : null;
+      c.add(mesh);
+      meshes.push(mesh);
+    }
+  });
+  scene.add(root);
+  return { root, body, baseQ, joints, meshes };
+}
+
+function setPose(duck, q) {
+  for (const [n, j] of Object.entries(duck.joints)) j.rot.quaternion.setFromAxisAngle(j.axis, q[n] ?? 0);
+}
+
+const Z = new THREE.Vector3(0, 0, 1);
+const box = new THREE.Box3();
+// Tilt the body so the measured gravity points down, then sit the lowest point on the floor.
+function placeOnFloor(duck, accel, useTilt) {
+  const tilt = new THREE.Quaternion();
+  if (useTilt && accel && Math.hypot(...accel) > 1e-3) {
+    const up = new THREE.Vector3(...accel).normalize().applyQuaternion(duck.baseQ);
+    tilt.setFromUnitVectors(up, Z);
+  }
+  duck.body.quaternion.copy(tilt).multiply(duck.baseQ);
+  duck.root.position.set(0, 0, 0);
+  duck.root.updateMatrixWorld(true);
+  box.setFromObject(duck.body);
+  duck.root.position.z = -box.min.z;
+}
+
+let real, ghost, model;
+async function init3d() {
+  model = await (await fetch("duck_model.json")).json();
+  const geoms = {};
+  for (const [name, m] of Object.entries(model.meshes)) {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.BufferAttribute(b64(m.verts, Float32Array), 3));
+    g.setIndex(new THREE.BufferAttribute(b64(m.faces, Uint16Array), 1));
+    g.computeVertexNormals();
+    g.computeBoundingBox();
+    geoms[name] = g;
+  }
+  real = buildDuck(model, geoms, (geo) => new THREE.MeshStandardMaterial({
+    color: new THREE.Color(...geo.rgba.slice(0, 3)).lerp(new THREE.Color(0xd9d4c7), 0.35),
+    roughness: 0.7, metalness: 0.05, flatShading: true,
+  }));
+  ghost = buildDuck(model, geoms, () => new THREE.MeshBasicMaterial({
+    color: 0x6cb6ff, transparent: true, opacity: 0.22, depthWrite: false,
+  }));
+  ghost.meshes.forEach((m) => (m.renderOrder = 5));
+  setPose(real, model.home);
+  placeOnFloor(real, null, false);
+  resize();
+  loop();
+}
+
+const POLL_MS = 100;
+function loop() {
+  requestAnimationFrame(loop);
+  if (state && nextQ) {
+    // Ease between the last two readings so the model moves smoothly between polls.
+    const k = Math.min(1, (performance.now() - gotAt) / POLL_MS);
+    const q = {};
+    for (const n in nextQ) q[n] = prevQ ? prevQ[n] + (nextQ[n] - prevQ[n]) * k : nextQ[n];
+    setPose(real, q);
+    const useTilt = document.getElementById("tilt").checked;
+    placeOnFloor(real, state.accel, useTilt);
+    const showGhost = document.getElementById("ghost").checked && state.target;
+    ghost.root.visible = !!showGhost;
+    if (showGhost) {
+      const t = {};
+      state.joint_names.forEach((n, i) => (t[n] = state.target[i]));
+      setPose(ghost, t);
+      ghost.body.quaternion.copy(real.body.quaternion);
+      ghost.root.position.copy(real.root.position);
+    }
+    const feet = state.feet || [0, 0];
+    for (const m of real.meshes) {
+      const foot = m.userData.joint === "left_ankle" ? feet[0] : m.userData.joint === "right_ankle" ? feet[1] : 0;
+      m.material.emissive.set(foot > 0.5 ? 0x1f8a4f : 0x000000);
+    }
+  } else if (ghost) ghost.root.visible = false;
+  if (document.getElementById("spin").checked) {
+    const a = 0.003;
+    camera.position.sub(controls.target).applyAxisAngle(Z, a).add(controls.target);
+  }
+  controls.update();
+  renderer.render(scene, camera);
+}
+
+// ---------------------------------------------------------------- panel
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const dur = (s) => (s < 60 ? `${s.toFixed(0)} s` : s < 3600 ? `${Math.floor(s / 60)} min ${Math.floor(s % 60)} s` : `${(s / 3600).toFixed(1)} h`);
+
+function render() {
+  const s = state;
+  const stale = s.age == null || s.age > 1.5;
+  const skill = s.skill;
+  const col = COLORS[skill] || "#ffb347";
+  const name = skill ? (NAMES[skill] || skill) : "Starting…";
+  $("skill").textContent = name;
+  $("skill").style.color = col;
+  $("skillbig").textContent = s.paused ? `${name} (paused)` : name;
+  $("skillbig").style.color = s.paused ? "#9aa1b1" : col;
+  let desc = (s.info && s.info[skill]) || "";
+  if (skill === "express" && s.extra?.gesture) desc = `Gesture: ${s.extra.gesture.replace("_", " ")}`;
+  $("skilldesc").textContent = desc;
+  const bits = [];
+  if (s.paused) bits.push("paused (A to go on)");
+  if (s.in_skill != null) bits.push(`for ${dur(s.in_skill)}`);
+  if (skill === "posture" && s.extra?.height != null) bits.push(`height ${s.extra.height >= 0 ? "+" : ""}${s.extra.height.toFixed(2)}`);
+  $("state").textContent = bits.join(" · ");
+
+  $("chips").innerHTML = s.skills.map((k) =>
+    `<span class="chip${k === skill ? " on" : ""}" style="${k === skill ? `background:${COLORS[k] || "#ffb347"}` : ""}">${esc(NAMES[k] || k)}</span>`).join("");
+
+  const spec = CMDS[skill];
+  if (!spec || !s.commands) $("cmds").innerHTML = `<tr><td class="dim">${skill ? "This skill takes no commands" : "—"}</td></tr>`;
+  else {
+    $("cmds").innerHTML = spec.map((c, i) => {
+      if (!c) return "";
+      const v = s.commands[i] ?? 0;
+      const f = Math.max(-1, Math.min(1, v / c[2]));
+      const left = f < 0 ? 50 + f * 50 : 50, w = Math.abs(f) * 50;
+      return `<tr><td>${esc(c[0])}</td><td class="v">${v.toFixed(2)}</td><td class="bar"><i><u></u><b style="left:${left}%;width:${w}%;background:${col}"></b></i></td></tr>`;
+    }).join("");
+  }
+
+  if (s.accel) {
+    const [x, y, z] = s.accel;
+    const pitch = Math.atan2(-x, Math.hypot(y, z)) * DEG, roll = Math.atan2(y, z) * DEG;
+    const up = s.upright ?? 1;
+    const how = up > 0.95 ? "upright" : up > 0.4 ? "leaning" : x / Math.hypot(x, y, z) > 0.7 ? "on its back" : "fallen over";
+    $("tiltinfo").innerHTML = `${how}<br><span class="dim">pitch ${pitch.toFixed(0)}°, roll ${roll.toFixed(0)}°</span>`;
+  } else $("tiltinfo").textContent = "—";
+  const f = s.feet || [];
+  $("feet").innerHTML = s.feet ? `<span class="foot${f[0] > 0.5 ? " on" : ""}">L</span><span class="foot${f[1] > 0.5 ? " on" : ""}">R</span>` : "—";
+  $("loop").innerHTML = s.loop_hz ? `${s.loop_hz.toFixed(0)} steps/s` + (s.overruns ? `<br><span class="dim">${s.overruns} slow steps</span>` : "") : (s.paused ? "paused" : "—");
+  $("uptime").textContent = dur(s.uptime || 0);
+
+  const ev = $("events");
+  const atBottom = ev.scrollTop + ev.clientHeight >= ev.scrollHeight - 4;
+  ev.innerHTML = s.events.map((e) => {
+    const t = new Date(e.t * 1000).toLocaleTimeString();
+    return `<div class="${e.seq > lastSeq ? "new" : ""}"><span>${t}</span>${esc(e.text)}</div>`;
+  }).join("");
+  if (atBottom) ev.scrollTop = ev.scrollHeight;
+  if (s.events.length) lastSeq = s.events[s.events.length - 1].seq;
+
+  const c = $("conn");
+  if (stale) { c.textContent = s.age == null ? "waiting for the control loop" : "no new data"; c.className = "pill warn"; }
+  else { c.textContent = "live"; c.className = "pill ok"; }
+}
+
+async function poll() {
+  try {
+    const r = await fetch("api/state", { cache: "no-store" });
+    state = await r.json();
+    if (state.q) {
+      const q = {};
+      state.joint_names.forEach((n, i) => (q[n] = state.q[i]));
+      prevQ = nextQ; nextQ = q; gotAt = performance.now();
+    }
+    render();
+  } catch (e) {
+    $("conn").textContent = "skills app not running";
+    $("conn").className = "pill bad";
+  }
+  setTimeout(poll, POLL_MS);
+}
+
+init3d();
+poll();

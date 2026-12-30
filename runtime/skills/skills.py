@@ -83,6 +83,7 @@ from mini_bdx_runtime.rl_utils import make_action_dict  # noqa: E402
 import v2_rl_walk_mujoco  # noqa: E402
 from v2_rl_walk_mujoco import HOME_DIR, RLWalk  # noqa: E402
 from keyboard_controller import KeyboardController, have_joystick  # noqa: E402
+from live_view import LiveView  # noqa: E402
 
 HEIGHT_RATE = 1.0  # height command units per second while the d-pad is held
 SWITCH_PAUSE = 0.3  # s of holding still when switching skill
@@ -174,6 +175,7 @@ class Skills(RLWalk):
         self.back_for = 0.0  # time on its back while get-up runs
         self.side = 0.0  # one-leg: +1 lift left foot, -1 right
         self.jump_started = 0.0
+        self.live = None  # LiveView when the web page is on (--web)
 
     def set_look_target(self, yaw, pitch):
         """Where to look, -1..1 each: yaw left (+) / right, pitch up (+) / down.
@@ -297,6 +299,22 @@ class Skills(RLWalk):
                 return True
         return False
 
+    def publish(self, obs=None):
+        """Hand the live web page what this step did (no extra servo reads)."""
+        if self.live is None:
+            return
+        extra = {"height": self.height}
+        if self.gesture:
+            extra["gesture"] = self.gesture[0]
+        if obs is None:
+            self.live.publish(self.skill, self.paused, self.skill_started, extra=extra)
+            return
+        n = len(self.last_commands)
+        pos = obs[6 + n: 6 + n + self.num_dofs] + np.asarray(self.init_pos)
+        self.live.publish(self.skill, self.paused, self.skill_started, q=pos,
+                          target=self.motor_targets, accel=obs[3:6], gyro=obs[0:3],
+                          feet=obs[-4:-2], commands=self.last_commands, extra=extra)
+
     def handle_request(self):
         """Keyboard-only actions (no Xbox button for these). True if it switched."""
         take = getattr(self.xbox_controller, "take_request", None)
@@ -406,6 +424,7 @@ class Skills(RLWalk):
                     print("PAUSE" if self.paused else "UNPAUSE")
 
                 if self.paused:
+                    self.publish()
                     time.sleep(0.1)
                     continue
 
@@ -475,6 +494,7 @@ class Skills(RLWalk):
                 self.hwi.set_position_all(
                     make_action_dict(self.motor_targets, list(self.hwi.joints.keys()))
                 )
+                self.publish(obs)
                 i += 1
                 if i % 50 == 0 and self.skill == "posture":
                     print(f"height {self.height:+.2f}", end="\r")
@@ -521,6 +541,8 @@ def main():
     p.add_argument("--pitch_bias", type=float, default=0, help="deg")
     p.add_argument("--cutoff_frequency", type=float, default=None)
     p.add_argument("--save_obs", action="store_true")
+    p.add_argument("--web", type=int, default=8001,
+                   help="port of the live web page (current skill + 3D duck); 0 turns it off")
     p.add_argument("--keyboard", action="store_true",
                    help="drive from this terminal even if an Xbox pad is connected")
     a = p.parse_args()
@@ -548,6 +570,11 @@ def main():
         save_obs=a.save_obs,
         cutoff_frequency=a.cutoff_frequency,
     )
+    if a.web:
+        names = [n for n in duck.hwi.joints if "antenna" not in n]
+        duck.live = LiveView(names, list(duck.policies), a.web)
+        duck.live.capture_stdout()
+        duck.live.start()
     if a.walk_ref:
         # The gait phase period comes from the reference file the walk imitated.
         from mini_bdx_runtime.poly_reference_motion import PolyReferenceMotion
