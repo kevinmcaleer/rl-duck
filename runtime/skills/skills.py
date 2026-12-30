@@ -184,6 +184,7 @@ class Skills(RLWalk):
         self.web_driving = False
         self.estopped = False
         self.height_target = None  # stand / crouch: height eases to this at HEIGHT_RATE
+        self.eye_lights = None  # EyeLights, made on the first eye request
         self.sit_at = None  # time to sit, after a short spell in posture (sit asked while walking)
 
     def set_look_target(self, yaw, pitch):
@@ -378,6 +379,32 @@ class Skills(RLWalk):
             return True
         return False
 
+    def eye_request(self, what):
+        """Eyes on/off, brighter, dimmer (web page and terminal)."""
+        if self.eye_lights is None:
+            if getattr(self.duck_config, "eyes", False) and getattr(self, "eyes", None) is not None:
+                # The runtime's blinking eyes hold the same pins: stop them first.
+                try:
+                    self.eyes.stop()
+                except Exception as e:  # noqa: BLE001
+                    print(f"Eyes: couldn't stop the runtime's blinking: {e}")
+                self.duck_config.eyes = False
+            try:
+                from eye_lights import EyeLights
+
+                self.eye_lights = EyeLights()
+            except Exception as e:  # noqa: BLE001
+                print(f"Eyes: {e}")
+                return
+        el = self.eye_lights
+        if what == "eyes":
+            el.toggle()
+        else:
+            el.step(1 if what == "eyes_up" else -1)
+        print(f"Eyes {'on' if el.on else 'off'}" + (f", brightness {el.level}%" if el.on and el.dimmable else ""))
+        if self.live is not None:
+            self.live.eyes = el.state()
+
     def handle_request(self):
         """Keyboard and web page actions (no Xbox button for these). True if it switched."""
         take = getattr(self.xbox_controller, "take_request", None)
@@ -398,6 +425,9 @@ class Skills(RLWalk):
                 print(f"Can't switch walk/posture from {self.skill}" if "posture" in self.policies
                       else "No posture policy: start with --posture")
                 return False
+        if req in ("eyes", "eyes_up", "eyes_down"):
+            self.eye_request(req)
+            return False
         if req in ("stand", "crouch", "sit"):
             return self.pose_request(req)
         if req == "pause":
@@ -610,6 +640,8 @@ class Skills(RLWalk):
                 self.antennas.stop()
             if self.duck_config.eyes:
                 self.eyes.stop()
+            if self.eye_lights is not None:
+                self.eye_lights.close()
             if self.duck_config.projector:
                 self.projector.stop()
             self.feet_contacts.stop()

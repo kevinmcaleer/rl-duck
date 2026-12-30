@@ -40,7 +40,7 @@ SHARED = ("/duck_model.json", "/vendor/")
 DRIVE_TIMEOUT = 0.4  # s without a /api/drive message before the page's walk command is dropped
 # Same ranges as the Xbox pad and the terminal keys: forward, sideways, turn.
 DRIVE_RANGE = ((-0.15, 0.15), (-0.2, 0.2), (-1.0, 1.0))
-REQUESTS = ("pause", "switch", "getup", "stand", "crouch", "sit")
+REQUESTS = ("pause", "switch", "getup", "stand", "crouch", "sit", "eyes", "eyes_up", "eyes_down")
 TILT_STEPS = 250  # control steps of roll/pitch kept for the average (5 s at 50 Hz)
 ESTOP_BACKUP = 0.3  # s: if the control loop hasn't cut torque by then, the web thread does
 
@@ -103,6 +103,7 @@ class LiveView:
         self.drive_at = 0.0
         self.driving = False  # the page's command is in use
         self.requests = collections.deque(maxlen=5)
+        self.eyes = None  # {"on", "level", "dimmable"} once the eyes have been used
         self.estop_requested = False
         self.estop_done = False
         self.on_estop = None  # called from the web thread if the loop doesn't act in time
@@ -174,6 +175,7 @@ class LiveView:
         out = {"joint_names": self.joint_names, "skills": self.skills, "info": SKILL_INFO,
                "uptime": time.time() - self.started, "overruns": self.overruns,
                "driving": self.driving, "estop": self.estop_requested, "estop_done": self.estop_done,
+               "eyes": self.eyes,
                "events": [{"seq": s, "t": t, "text": x} for s, t, x in list(self.events)]}
         tilt = list(self.tilt)
         if len(tilt) > 10:
@@ -289,6 +291,15 @@ def _demo(port):
             if r is None:
                 break
             print(f"(demo) page asked: {r}")
+            if r.startswith("eyes"):
+                e = lv.eyes or {"on": False, "level": 35, "dimmable": True}
+                if r == "eyes":
+                    e["on"] = not e["on"]
+                elif not e["on"]:
+                    e["on"] = True
+                else:
+                    e["level"] = max(5, min(100, e["level"] + (15 if r == "eyes_up" else -15)))
+                lv.eyes = e
         web = lv.drive()
         if lv.estop_requested:
             if not lv.estop_done:
