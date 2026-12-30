@@ -52,7 +52,11 @@ Options: `--port /dev/ttyACM0`, `--http 8000`, `--config ~/duck_config.json`,
 
 ## For each joint
 
-Click a joint in the list (or click its part on the 3D duck). The blue ghost
+Click a joint in the list (or click its part on the 3D duck, or use the up and
+down arrow keys). The selected servo turns magenta and pulses in every view
+with a name tag pointing at it, the other parts fade back (untick **fade other
+parts** to stop that), and the magenta banner over the controls shows its ID,
+name and angle: every button under the banner acts on that servo. The blue ghost
 shows where that joint would be at 0°, and the arc shows its range: grey is the
 range in the simulator model, green is the safe range, red ticks are the end
 stops you marked, blue is zero.

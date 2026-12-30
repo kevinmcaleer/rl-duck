@@ -113,7 +113,7 @@ function buildDuck(model, geoms, makeMaterial) {
   const root = new THREE.Group();
   root.position.fromArray(model.base.pos);
   root.quaternion.copy(mjQuat(model.base.quat));
-  const content = [], joints = {}, meshes = [];
+  const content = [], joints = {}, meshes = [], chains = [];
   model.bodies.forEach((b, i) => {
     const parent = b.parent < 0 ? root : content[b.parent];
     const g = new THREE.Group();
@@ -132,11 +132,14 @@ function buildDuck(model, geoms, makeMaterial) {
       joints[b.joint.name] = { pivot, rot, axis: new THREE.Vector3().fromArray(b.joint.axis).normalize(), meshes: [] };
     }
     content[i] = c;
+    // joints between the trunk and this body: the parts a joint moves are those with it in their chain
+    chains[i] = (b.parent < 0 ? [] : chains[b.parent]).concat(b.joint ? [b.joint.name] : []);
     for (const geo of b.geoms) {
       const mesh = new THREE.Mesh(geoms[geo.mesh], makeMaterial(geo));
       mesh.position.fromArray(geo.pos);
       mesh.quaternion.copy(mjQuat(geo.quat));
       mesh.userData.joint = b.joint ? b.joint.name : null;
+      mesh.userData.chain = chains[i];
       c.add(mesh);
       meshes.push(mesh);
       if (b.joint) joints[b.joint.name].meshes.push(mesh);
@@ -206,6 +209,7 @@ async function init3d() {
     color: new THREE.Color(...geo.rgba.slice(0, 3)).lerp(new THREE.Color(0xd9d4c7), 0.35),
     roughness: 0.7, metalness: 0.05, flatShading: true,
   }));
+  real.meshes.forEach((m) => (m.userData.baseColor = m.material.color.clone()));
   ghost = buildDuck(model, geoms, () => new THREE.MeshBasicMaterial({
     color: 0x6cb6ff, transparent: true, opacity: 0.22, depthWrite: false,
   }));
@@ -228,17 +232,33 @@ function loop() {
     setPose(real, q);
     setPose(ghost, gq);
     ghost.root.visible = mode !== "off";
+    // With one joint at zero, only show the ghost of the parts that joint moves.
+    for (const m of ghost.meshes) m.visible = mode !== "joint" || m.userData.chain.includes(selected);
     const sel = state.joints.find((j) => j.name === selected);
     const showArcs = document.getElementById("arcs").checked;
     if (sel && showArcs) rebuildArc(sel);
     arc.group.visible = showArcs;
     if (arc.pointer) arc.pointer.visible = showArcs;
-    for (const [n, j] of Object.entries(real.joints)) {
-      const st = state.joints.find((x) => x.name === n);
+    // The selected joint's parts glow magenta and pulse; everything else fades back.
+    const pulse = 0.55 + 0.45 * Math.sin(performance.now() / 180);
+    const focus = document.getElementById("focus").checked;
+    for (const m of real.meshes) {
+      const isSel = m.userData.joint === selected;
+      const st = m.userData.joint && state.joints.find((x) => x.name === m.userData.joint);
       const bad = st && (st.q == null || st.q < st.limits[0] || st.q > st.limits[1]);
-      for (const m of j.meshes) {
-        m.material.emissive.setHex(n === selected ? 0x7a4a00 : bad ? 0x6a0000 : 0x000000);
+      if (isSel) {
+        m.material.color.setHex(0xff2fb0);
+        m.material.emissive.setRGB(0.6 * pulse, 0.05 * pulse, 0.35 * pulse);
+      } else {
+        m.material.color.copy(m.userData.baseColor);
+        m.material.emissive.setHex(bad ? 0x6a0000 : 0x000000);
       }
+      const faded = focus && !isSel;
+      if (m.material.transparent !== faded) m.material.needsUpdate = true;
+      m.material.transparent = faded;
+      m.material.opacity = faded ? 0.28 : 1;
+      m.material.depthWrite = !faded;
+      m.renderOrder = isSel ? 3 : 0;
     }
   }
   controls.update();
@@ -249,6 +269,7 @@ function loop() {
     renderer.setScissor(c.x, H - c.y - c.h, c.w, c.h);
     renderer.render(scene, c.cam);
   }
+  placeTags();
 }
 
 // click a part to select its joint
@@ -334,20 +355,27 @@ function render() {
   document.getElementById("dirty").hidden = !state.dirty;
   renderTools();
   const by = Object.fromEntries(state.joints.map((j) => [j.name, j]));
-  let h = "";
-  for (const [g, names] of GROUPS) {
-    h += `<div class="group">${g}</div>`;
-    for (const n of names) {
-      const j = by[n];
-      h += `<div class="joint ${rowClass(j)} ${n === selected ? "sel" : ""}" data-j="${n}">
-        <span class="id">${j.id}</span>
-        <div><span class="name">${nice(n)}</span>${j.held ? '<span class="held">TORQUE ON</span>' : ""}${bar(j)}</div>
-        <span class="deg">${j.status ? fmt(j.q) : "no reply"}</span></div>`;
-    }
-  }
   const list = document.getElementById("list");
-  list.innerHTML = h;
-  list.querySelectorAll(".joint").forEach((el) => el.addEventListener("click", () => select(el.dataset.j)));
+  if (!list.dataset.built) {
+    // Built once and then updated in place, so a click is never lost to a redraw.
+    list.dataset.built = "1";
+    list.innerHTML = GROUPS.map(([g, names]) => `<div class="group">${g}</div>` + names.map((n) =>
+      `<div class="joint" data-j="${n}"><span class="id">${by[n].id}</span>
+        <div><span class="name">${nice(n)}</span><span class="held"></span><div class="barbox"></div></div>
+        <span class="deg"></span></div>`).join("")).join("");
+    list.addEventListener("pointerdown", (e) => {
+      const row = e.target.closest(".joint");
+      if (row) select(row.dataset.j);
+    });
+  }
+  for (const row of list.querySelectorAll(".joint")) {
+    const j = by[row.dataset.j];
+    row.className = `joint ${rowClass(j)} ${j.name === selected ? "sel" : ""}`;
+    row.querySelector(".held").textContent = j.held ? "TORQUE ON" : "";
+    row.querySelector(".barbox").innerHTML = bar(j);
+    row.querySelector(".deg").textContent = j.status ? fmt(j.q) : "no reply";
+  }
+  renderBanner(by[selected]);
   renderDetail(by[selected]);
   document.getElementById("events").innerHTML = state.events.slice().reverse()
     .map((e) => `<div>${new Date(e.t * 1000).toLocaleTimeString()} &middot; ${e.msg}</div>`).join("");
@@ -435,11 +463,63 @@ function renderDetail(j) {
     <span>Load · temp · volts</span><span>${st ? `${st.load.toFixed(0)}% · ${st.temp}°C · ${st.volt.toFixed(1)} V` : "—"}</span>`;
 }
 
+// A name tag pointing at the selected joint in every view.
+const tags = CELLS.map(() => {
+  const el = document.createElement("div");
+  el.className = "joint-tag";
+  document.getElementById("view").append(el);
+  return el;
+});
+const _v = new THREE.Vector3();
+function placeTags() {
+  const cells = layout();
+  const j = real?.joints[selected];
+  const st = state?.joints.find((x) => x.name === selected);
+  tags.forEach((el, i) => {
+    const c = cells[i];
+    if (!c || !j || !st) { el.hidden = true; return; }
+    j.pivot.getWorldPosition(_v).project(c.cam);
+    el.hidden = Math.abs(_v.x) > 1 || Math.abs(_v.y) > 1;
+    el.style.left = c.x + ((_v.x + 1) / 2) * c.w + "px";
+    el.style.top = c.y + ((1 - _v.y) / 2) * c.h + "px";
+    el.textContent = `${st.id} · ${nice(selected)}`;
+  });
+}
+
+const ORDER = GROUPS.flatMap((g) => g[1]);
+function step(d) {
+  select(ORDER[(ORDER.indexOf(selected) + d + ORDER.length) % ORDER.length]);
+}
+window.addEventListener("keydown", (e) => {
+  if (["INPUT", "SELECT", "TEXTAREA"].includes(e.target.tagName)) return;
+  if (e.key === "ArrowDown" || e.key === "]") { e.preventDefault(); step(1); }
+  if (e.key === "ArrowUp" || e.key === "[") { e.preventDefault(); step(-1); }
+});
+
+function renderBanner(j) {
+  const b = document.getElementById("banner");
+  if (b.dataset.for !== j.name) {
+    b.dataset.for = j.name;
+    b.innerHTML = `<span class="bid">${j.id}</span>
+      <span class="bname">${nice(j.name)}</span><span class="bdeg" id="bdeg"></span>
+      <span class="bsub" id="bsub"></span>
+      <div class="bnav"><button id="bprev">▲ previous servo</button><button id="bnext">▼ next servo</button></div>`;
+    b.querySelector("#bprev").addEventListener("click", () => step(-1));
+    b.querySelector("#bnext").addEventListener("click", () => step(1));
+  }
+  b.querySelector("#bdeg").textContent = j.status ? fmt(j.q) : "no reply";
+  const out = j.status && (j.q < j.limits[0] || j.q > j.limits[1]);
+  b.querySelector("#bsub").innerHTML = `servo ID ${j.id} · selected, every button below acts on this servo`
+    + (j.held ? '<span class="bstate">TORQUE ON</span>' : '<span class="bstate">limp</span>')
+    + (out ? '<span class="bstate">OUTSIDE MIN/MAX</span>' : "");
+}
+
 function select(n) {
   selected = n;
   localStorage.setItem("duckcal.sel", n);
   detailFor = null;
   if (state) render();
+  document.querySelector(".joint.sel")?.scrollIntoView({ block: "nearest" });
 }
 
 // ---------------------------------------------------------------- top bar
