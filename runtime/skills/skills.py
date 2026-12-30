@@ -764,6 +764,30 @@ class Skills(RLWalk):
         print("TURNING OFF")
 
 
+def make_skills(a):
+    """The Skills app from the parsed arguments (this talks to the servos)."""
+    return Skills(
+        a.walk,
+        a.posture,
+        a.sit,
+        a.getup,
+        a.rollover,
+        a.safefall,
+        a.express,
+        a.lookat,
+        a.oneleg,
+        a.jump,
+        fall=a.fall,
+        duck_config_path=a.duck_config_path,
+        action_scale=a.action_scale,
+        pid=[a.p, a.i, a.d],
+        control_freq=a.control_freq,
+        pitch_bias=a.pitch_bias,
+        save_obs=a.save_obs,
+        cutoff_frequency=a.cutoff_frequency,
+    )
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--walk", required=True, help="walk ONNX")
@@ -804,26 +828,15 @@ def main():
             print("No Xbox pad found: using keyboard control in this terminal")
         # RLWalk makes its controller from this name when it starts.
         v2_rl_walk_mujoco.XBoxController = KeyboardController
-    duck = Skills(
-        a.walk,
-        a.posture,
-        a.sit,
-        a.getup,
-        a.rollover,
-        a.safefall,
-        a.express,
-        a.lookat,
-        a.oneleg,
-        a.jump,
-        fall=a.fall,
-        duck_config_path=a.duck_config_path,
-        action_scale=a.action_scale,
-        pid=[a.p, a.i, a.d],
-        control_freq=a.control_freq,
-        pitch_bias=a.pitch_bias,
-        save_obs=a.save_obs,
-        cutoff_frequency=a.cutoff_frequency,
-    )
+    try:
+        duck = make_skills(a)
+    except OSError as e:  # rustypot: "Parsing error", timeouts, ... before the first step
+        print(f"\nThe servos didn't answer while starting up: {e}")
+        import bus_check
+
+        bus_check.check()
+        print("Then run skills.py again.")
+        sys.exit(1)
     if a.web:
         names = [n for n in duck.hwi.joints if "antenna" not in n]
         duck.live = LiveView(names, list(duck.policies), a.web)

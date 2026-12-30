@@ -193,6 +193,12 @@ python ~/rl-duck/runtime/skills/skills.py \
   its back) or gets up. Without `--getup` it stays limp and paused: stand it up
   and press **A** (space in the terminal or on the web page), and it eases to the start pose. `--fall safefall` runs the
   safe-fall policy instead, and `--fall none` does nothing special.
+- **Servo errors at start-up**: if the servos don't answer while skills.py
+  starts (an `OSError: Parsing error` in `set_kps`, say), it runs
+  `bus_check.py` instead of showing a traceback: it lists any other program
+  holding the servo port, asks each servo three times on its own, names the
+  ones that miss, and prints the servo supply voltage. Run it on its own with
+  `python ~/rl-duck/runtime/skills/bus_check.py`.
 - **Servo bus errors**: "Parsing error" or timeouts mean a servo's reply came
   back garbled or not at all. After 5 failed reads in a row the app pauses
   holding its pose, asks each servo on its own three times and prints the ones
