@@ -46,6 +46,7 @@
     </div>
     <div class="card" id="drivecard">
       <label class="drivetoggle"><input type="checkbox" id="drive"> Drive from this page</label>
+      <div id="driveoff" class="dim small">Tick to walk with W A S D and to stand, crouch or sit.</div>
       <div id="driveon" hidden>
         <div class="keys">
           <span></span><kbd data-k="w">W</kbd><span></span><kbd data-k="q">Q</kbd><kbd data-k="e">E</kbd>
@@ -59,6 +60,12 @@
           <button id="bswitch">Walk ⇄ posture <small>R</small></button>
           <button id="bgetup">Get up <small>G</small></button>
         </div>
+        <div class="row">
+          <button id="bstand" data-req="stand" data-need="posture">Stand <small>1</small></button>
+          <button id="bcrouch" data-req="crouch" data-need="posture">Crouch <small>2</small></button>
+          <button id="bsit" data-req="sit" data-need="posture,sit">Sit <small>3</small></button>
+        </div>
+        <div id="posenote" class="dim small"></div>
         <div id="drivemsg" class="small"></div>
       </div>
     </div>

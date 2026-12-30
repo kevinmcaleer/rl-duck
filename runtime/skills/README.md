@@ -34,6 +34,13 @@ Tick **Drive from this page**, then hold the keys:
 | space | pause / go (Xbox A) |
 | `R` | walk <-> posture (Xbox RB) |
 | `G` | get up |
+| `1` `2` `3` | stand / crouch / sit (also buttons) |
+
+**Stand, crouch, sit.** Stand and crouch go to the posture skill and ease the
+height to normal (0) or fully down (-1); from sitting they get up first (needs
+`--getup`). Sit goes to posture for a second first if the duck is walking.
+The buttons are greyed out, and the page says which flag to add, when their
+policy isn't loaded. The d-pad (or `+` `-`) still sets the height by hand.
 
 The red **EMERGENCY STOP** button in the top right (or Esc, whether or not
 driving is ticked) turns torque off on every servo at once: the duck goes limp
@@ -83,6 +90,7 @@ arrow keys step a speed up or down and it stays until you change it or press
 
 | Key | Does |
 |---|---|
+| `1` `2` `3` | stand / crouch / sit (needs `--posture`, and `--sit` for sit) |
 | `g` | get up now (rolls over first if on its back; needs `--getup`, and `--rollover` for its back) |
 | `w` `s` | walk: faster forward / backward (each press steps the speed) |
 | `a` `d` | walk: turn left / right |

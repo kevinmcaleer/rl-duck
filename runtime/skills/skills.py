@@ -92,6 +92,8 @@ HEIGHT_RATE = 1.0  # height command units per second while the d-pad is held
 SWITCH_PAUSE = 0.3  # s of holding still when switching skill
 ACTION_SCALE = {"sit": 1.0, "getup": 1.0, "rollover": 1.0, "safefall": 1.0,
                 "oneleg": 0.5, "jump": 1.0}  # others: --action_scale
+CROUCH_HEIGHT = -1.0  # posture height command for "crouch" (stand is 0)
+SIT_AFTER_POSTURE = 1.0  # s in posture before sitting when asked to sit while walking
 JUMP_SECONDS = 1.5  # s of jump command per trigger pull
 JUMP_SETTLE = 1.5  # s of standing command after it, before posture
 LOOKAT_HEAD_SCALE = 1.5  # rad: look-at's head actions (5-8) were trained with this
@@ -181,6 +183,8 @@ class Skills(RLWalk):
         self.live = None  # LiveView when the web page is on (--web)
         self.web_driving = False
         self.estopped = False
+        self.height_target = None  # stand / crouch: height eases to this at HEIGHT_RATE
+        self.sit_at = None  # time to sit, after a short spell in posture (sit asked while walking)
 
     def set_look_target(self, yaw, pitch):
         """Where to look, -1..1 each: yaw left (+) / right, pitch up (+) / down.
@@ -202,6 +206,8 @@ class Skills(RLWalk):
             self.height = 0.0
         elif new == "walk":
             pad.head_control_mode = self.walk_head_mode
+        if new != "posture":
+            self.sit_at = None
         self.skill = new
         self.policy = self.policies[new]
         self.action_scale = ACTION_SCALE.get(new, self.base_action_scale)
@@ -333,6 +339,45 @@ class Skills(RLWalk):
                           target=self.motor_targets, accel=obs[3:6], gyro=obs[0:3],
                           feet=obs[-4:-2], commands=self.last_commands, extra=extra)
 
+    def pose_request(self, what):
+        """Stand, crouch or sit from the web page or the terminal. True if it switched."""
+        need = "sit" if what == "sit" else "posture"
+        if need not in self.policies or "posture" not in self.policies:
+            print(f"Can't {what}: start skills.py with --posture ~/policies/posture_m2.onnx"
+                  + (" --sit ~/policies/sit_m3.onnx" if what == "sit" else ""))
+            return False
+        if self.skill in ("getup", "rollover", "safefall"):
+            print(f"Can't {what} now: busy with {self.skill}")
+            return False
+        self.sit_at = None
+        if what == "sit":
+            if self.skill == "sit":
+                print("Already sitting")
+                return False
+            if self.skill == "posture":
+                print("Sit")
+                self.switch_skill("sit")
+                return True
+            # Sit was trained from standing in posture: get there first.
+            print("Sit: standing still first")
+            self.height_target = 0.0
+            self.switch_skill("posture")
+            self.sit_at = time.time() + SIT_AFTER_POSTURE
+            return True
+        self.height_target = 0.0 if what == "stand" else CROUCH_HEIGHT
+        print("Stand" if what == "stand" else "Crouch")
+        if self.skill == "sit":
+            if "getup" not in self.policies:
+                print("Getting up from sitting needs --getup ~/policies/getup_m4b.onnx")
+                return False
+            self.after_getup = "posture"
+            self.switch_skill("getup")
+            return True
+        if self.skill != "posture":
+            self.switch_skill("posture")
+            return True
+        return False
+
     def handle_request(self):
         """Keyboard and web page actions (no Xbox button for these). True if it switched."""
         take = getattr(self.xbox_controller, "take_request", None)
@@ -353,6 +398,8 @@ class Skills(RLWalk):
                 print(f"Can't switch walk/posture from {self.skill}" if "posture" in self.policies
                       else "No posture policy: start with --posture")
                 return False
+        if req in ("stand", "crouch", "sit"):
+            return self.pose_request(req)
         if req == "pause":
             self.paused = True
             print("PAUSE")
@@ -412,10 +459,20 @@ class Skills(RLWalk):
                         self.phase_frequency_factor_offset -= 0.05
                     self.phase_frequency_factor = 1.3 if b.LB.is_pressed else 1.0
                 elif self.skill == "posture":
+                    if b.dpad_up.is_pressed or b.dpad_down.is_pressed:
+                        self.height_target = None  # the d-pad takes over
                     if b.dpad_up.is_pressed:
                         self.height = min(1.0, self.height + HEIGHT_RATE * dt)
                     if b.dpad_down.is_pressed:
                         self.height = max(-1.0, self.height - HEIGHT_RATE * dt)
+                    if self.height_target is not None:
+                        step = HEIGHT_RATE * dt
+                        self.height += float(np.clip(self.height_target - self.height, -step, step))
+                    if self.sit_at is not None and time.time() >= self.sit_at:
+                        self.sit_at = None
+                        print("Sit")
+                        self.switch_skill("sit")
+                        continue
 
                 gestures = self.skill == "posture" and "express" in self.policies
                 if gestures and (b.Y.triggered or b.B.triggered or b.X.triggered):
