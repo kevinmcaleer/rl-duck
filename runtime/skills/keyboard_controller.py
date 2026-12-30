@@ -29,6 +29,8 @@ Keys
   j           both triggers for a moment (jump)
   g           get up now (rolls over first if it is on its back)
   1 2 3       stand / crouch / sit (needs --posture, and --sit for sit)
+  o           eyes on / off
+  > <         eyes brighter / dimmer (+ and - are the d-pad here)
   h ?         show these keys
   Ctrl-C      stop and turn off
 """
@@ -193,6 +195,8 @@ class KeyboardController:
                 print("Pitch trim needs the BNO085 IMU module (runtime/bno085)")
         elif k == "g":
             self.requests.append("getup")
+        elif k in ("o", ">", "<"):
+            self.requests.append({"o": "eyes", ">": "eyes_up", "<": "eyes_down"}[k])
         elif k in ("1", "2", "3"):
             self.requests.append({"1": "stand", "2": "crouch", "3": "sit"}[k])
         elif k == "PAUSE":
