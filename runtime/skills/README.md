@@ -150,7 +150,8 @@ as before.
 - **Push-proof standing** (stand_m7) uses the posture commands, so pass it as
   `--posture`. It takes a step to catch itself when bumped.
 - **Rough-ground walk** (walk_m9) is a walk: pass it as `--walk`.
-- **Safe fall** (`--safefall`): while walking, in posture, a gesture or
+- **Safe fall** (`--safefall --fall safefall`; the default fall is now limp,
+  see below): while walking, in posture, a gesture or
   look-at, if the IMU shows the duck tipped past about 25 degrees and still
   turning over faster than 1 rad/s for two steps, the safe-fall policy runs for
   1.5 s to keep the head off the floor and slow the landing. Then, if it
@@ -170,9 +171,25 @@ as before.
 python ~/rl-duck/runtime/skills/skills.py \
     --walk ~/walk_m9.onnx --posture ~/stand_m7.onnx \
     --sit ~/sit_m3.onnx --getup ~/getup_m4b.onnx --rollover ~/rollover_m5.onnx \
-    --safefall ~/safefall_m8.onnx --express ~/express_m10.onnx --lookat ~/lookat_m11.onnx \
+    --safefall ~/safefall_m8.onnx --fall safefall --express ~/express_m10.onnx --lookat ~/lookat_m11.onnx \
     -p 32 --cutoff_frequency 40
 ```
+
+## Falls and servo bus errors
+
+- **Limp fall** (default, `--fall limp`): when a fall starts (tipped past about
+  25 degrees and turning over faster than 1 rad/s for two steps), every servo
+  goes limp, so the fall draws no current and no joint fights the floor. Once
+  the duck has lain still (gyro under 0.5 rad/s) for 0.5 s, or after 5 s at
+  most, the torque comes back on where the joints are and it rolls over (on
+  its back) or gets up. Without `--getup` it stays limp and paused: stand it up
+  and press **A**, and it eases to the start pose. `--fall safefall` runs the
+  safe-fall policy instead, and `--fall none` does nothing special.
+- **Servo bus errors**: "Parsing error" or timeouts mean a servo's reply came
+  back garbled or not at all. After 5 failed reads in a row the app pauses
+  holding its pose, asks each servo on its own three times and prints the ones
+  that don't answer. If every servo answers, a supply dip under load is the
+  likelier cause than a loose plug. Press **A** to go on.
 
 ## Bigger-step walk (walk_m12)
 
