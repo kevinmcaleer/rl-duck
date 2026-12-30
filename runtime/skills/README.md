@@ -4,6 +4,30 @@
 the Xbox controller: walk, posture (crouch and stand tall), sit and get up.
 Only `--walk` is required; each other skill is there when you pass its ONNX.
 
+## One command: every policy in ~/policies
+
+```
+~/rl-duck/runtime/skills/duck_skills.sh
+```
+
+It activates the runtime's virtualenv (`open-duck_mini-runtime`), sets
+`DUCK_IMU_REMAP` for this duck, and loads the newest `<skill>_*.onnx` in
+`~/policies` for each skill (walk, posture, sit, getup, rollover, safefall,
+express, lookat, oneleg, jump), leaving out any it can't find. It prints what
+it loaded, then runs `skills.py ... -p 32 --cutoff_frequency 40`. Extra
+arguments go to `skills.py` (`--keyboard`, `--web 0`, `--fall safefall` ...).
+Pin or drop one skill with its name in capitals: `WALK=~/policies/walk_m6b.onnx`
+or `JUMP=none`. Big-step walks (`walk_m12*`) are skipped unless pinned, since
+they need `--walk_ref`.
+
+To make it `duck-skills` from anywhere, once:
+
+```
+echo "alias duck-skills='~/rl-duck/runtime/skills/duck_skills.sh'" >> ~/.bashrc && source ~/.bashrc
+```
+
+## By hand
+
 ```
 cd ~/Open_Duck_Mini_Runtime/scripts
 python ~/rl-duck/runtime/skills/skills.py \
@@ -35,12 +59,23 @@ Tick **Drive from this page**, then hold the keys:
 | `R` | walk <-> posture (Xbox RB) |
 | `G` | get up |
 | `1` `2` `3` | stand / crouch / sit (also buttons) |
+| `L` | eyes on / off (works without ticking Drive) |
+| `+` / `-` | eyes brighter / dimmer (works without ticking Drive) |
 
 **Stand, crouch, sit.** Stand and crouch go to the posture skill and ease the
 height to normal (0) or fully down (-1); from sitting they get up first (needs
 `--getup`). Sit goes to posture for a second first if the duck is walking.
 The buttons are greyed out, and the page says which flag to add, when their
 policy isn't loaded. The d-pad (or `+` `-`) still sets the height by hand.
+
+**Eyes.** The Eyes card turns the eye LEDs (GPIO24 left, GPIO23 right) on and
+off and steps the brightness (5 to 100%, starts at 35%). Dimming is PWM from
+lgpio's own thread (`sudo apt install python3-lgpio` if it says on/off only),
+so it costs the control loop nothing and doesn't touch the ears' hardware PWM.
+If `expression_features.eyes` is on in `duck_config.json`, the runtime's
+blinking is stopped the first time you use the eyes, since it holds the same
+pins. Dimming lowers the average current, not the peak, so the LEDs still need
+their series resistors.
 
 The red **EMERGENCY STOP** button in the top right (or Esc, whether or not
 driving is ticked) turns torque off on every servo at once: the duck goes limp
@@ -91,6 +126,8 @@ arrow keys step a speed up or down and it stays until you change it or press
 | Key | Does |
 |---|---|
 | `1` `2` `3` | stand / crouch / sit (needs `--posture`, and `--sit` for sit) |
+| `o` | eyes on / off |
+| `>` `<` | eyes brighter / dimmer (`+` `-` stay the d-pad) |
 | `g` | get up now (rolls over first if on its back; needs `--getup`, and `--rollover` for its back) |
 | `w` `s` | walk: faster forward / backward (each press steps the speed) |
 | `a` `d` | walk: turn left / right |

@@ -340,8 +340,22 @@ function estop() {
   post("api/estop", { why: "button" });
 }
 $("estop").addEventListener("click", estop);
+$("beyes").addEventListener("click", () => post("api/request", { what: "eyes" }));
+$("beyeup").addEventListener("click", () => post("api/request", { what: "eyes_up" }));
+$("beyedown").addEventListener("click", () => post("api/request", { what: "eyes_down" }));
+document.querySelectorAll("#eyecard button").forEach((el) => el.addEventListener("click", () => setTimeout(() => el.blur(), 0)));
+function renderEyes() {
+  const e = state.eyes, el = $("eyelevel");
+  el.textContent = !e ? "not used yet" : !e.on ? "off" : e.dimmable ? `on, ${e.level}%` : "on";
+  el.classList.toggle("on", !!e?.on);
+  $("beyeup").disabled = $("beyedown").disabled = !!e && !e.dimmable;
+}
 window.addEventListener("keydown", (e) => {
   if (e.key === "Escape") { estop(); e.preventDefault(); return; }
+  // Eye keys work whether or not driving is ticked: they don't move the duck.
+  if (!e.repeat && (e.key === "+" || e.key === "=")) { post("api/request", { what: "eyes_up" }); return; }
+  if (!e.repeat && (e.key === "-" || e.key === "_")) { post("api/request", { what: "eyes_down" }); return; }
+  if (!e.repeat && e.key.toLowerCase() === "l") { post("api/request", { what: "eyes" }); return; }
   if (!driveOn || e.target.tagName === "INPUT" && e.target.type !== "checkbox" && e.target.type !== "range") return;
   const k = e.key.toLowerCase();
   shift = e.shiftKey;
@@ -377,6 +391,7 @@ async function poll() {
     renderJoints();
     renderTilt();
     renderPoseButtons();
+    renderEyes();
   } catch (e) {
     $("conn").textContent = "skills app not running";
     $("conn").className = "pill bad";
