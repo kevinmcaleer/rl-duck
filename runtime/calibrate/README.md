@@ -55,6 +55,13 @@ is, **off** lets it go limp. Any number can be on at once. A joint outside its
 MIN/MAX can still be switched on: it holds where it is, and a move or pose takes
 it back inside slowly.
 
+Under each row's name sit its **MIN** field, its slider and its **MAX** field.
+Type a value in MIN or MAX and press Enter, or press **here** to use where the
+servo is now. With the row's torque **ON**, drag the slider to move that servo
+(it can't go past MIN or MAX). The selected row opens its extra controls
+underneath: fine-tune zero (±0.2°, ±1°), **Lock into servo** and its locked
+state, **Clear MIN/MAX**, the cushion, and the servo's readings.
+
 Each row also has **set 0** (blue: call where the servo is now 0°; only when it
 is limp; an **undo** button appears until you save) and **→ 0°** (orange: turn
 torque on for that servo and move it slowly to 0° at the pose speed).

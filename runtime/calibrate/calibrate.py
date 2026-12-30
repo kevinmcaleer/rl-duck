@@ -420,6 +420,26 @@ class Calibrator:
             self.log(f"{n}: {which.upper()} set at {math.degrees(q):.1f} deg; allowed range now "
                      f"{math.degrees(lo):.1f}..{math.degrees(hi):.1f} deg (not saved yet)")
 
+    def set_limit(self, n, which, deg):
+        """Set MIN or MAX to a typed value in degrees."""
+        q = math.radians(float(deg))
+        with self.lock:
+            other = self.stops[n].get("max" if which == "min" else "min")
+            if other is None:
+                other = self.limits[n][1 if which == "min" else 0]
+            if (which == "min" and q >= other) or (which == "max" and q <= other):
+                raise RuntimeError(f"{which.upper()} must be {'below' if which == 'min' else 'above'} "
+                                   f"{math.degrees(other):.1f} deg")
+            self.stops[n][which] = round(q, 4)
+            self._recompute_limit(n)
+            self.dirty = True
+            lo, hi = self.limits[n]
+            note = ""
+            if (which == "min" and lo > q + 1e-4) or (which == "max" and hi < q - 1e-4):
+                note = " (kept inside the model's range)"
+            self.log(f"{n}: {which.upper()} typed as {float(deg):.1f} deg; allowed range now "
+                     f"{math.degrees(lo):.1f}..{math.degrees(hi):.1f} deg{note} (not saved yet)")
+
     def clear_stops(self, n):
         with self.lock:
             self.stops[n] = {}
@@ -570,6 +590,10 @@ def make_handler(cal):
                     cal.nudge(j, req["delta"])
                 elif act == "stop":
                     cal.mark_stop(j, req["which"])
+                elif act == "set_limit":
+                    if req.get("which") not in ("min", "max"):
+                        raise ValueError("which must be min or max")
+                    cal.set_limit(j, req["which"], req["deg"])
                 elif act == "clear_stops":
                     cal.clear_stops(j)
                 elif act == "margin":
