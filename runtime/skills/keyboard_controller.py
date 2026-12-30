@@ -28,6 +28,7 @@ Keys
   z c         left / right trigger on / off (one leg, antennas)
   j           both triggers for a moment (jump)
   g           get up now (rolls over first if it is on its back)
+  1 2 3       stand / crouch / sit (needs --posture, and --sit for sit)
   h ?         show these keys
   Ctrl-C      stop and turn off
 """
@@ -192,6 +193,8 @@ class KeyboardController:
                 print("Pitch trim needs the BNO085 IMU module (runtime/bno085)")
         elif k == "g":
             self.requests.append("getup")
+        elif k in ("1", "2", "3"):
+            self.requests.append({"1": "stand", "2": "crouch", "3": "sit"}[k])
         elif k == "PAUSE":
             self.requests.append("pause")
         elif k in ("h", "?"):

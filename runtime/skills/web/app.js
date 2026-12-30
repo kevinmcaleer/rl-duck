@@ -303,6 +303,7 @@ function setDrive(on) {
   driveOn = on;
   $("drive").checked = on;
   $("driveon").hidden = !on;
+  $("driveoff").hidden = on;
   $("drivecard").classList.toggle("on", on);
   held.clear();
   showKeys();
@@ -315,6 +316,21 @@ $("speed").addEventListener("input", (e) => ($("speedv").textContent = Math.roun
 $("bpause").addEventListener("click", () => post("api/request", { what: "pause" }));
 $("bswitch").addEventListener("click", () => post("api/request", { what: "switch" }));
 $("bgetup").addEventListener("click", () => post("api/request", { what: "getup" }));
+document.querySelectorAll("button[data-req]").forEach((b) => b.addEventListener("click", () => post("api/request", { what: b.dataset.req })));
+// Stand / crouch / sit need their policies loaded: grey the button out and say which flag.
+const FLAG = { posture: "--posture ~/policies/posture_m2.onnx", sit: "--sit ~/policies/sit_m3.onnx", getup: "--getup ~/policies/getup_m4b.onnx" };
+function renderPoseButtons() {
+  if (!state?.skills) return;
+  const missing = new Set();
+  document.querySelectorAll("button[data-req]").forEach((b) => {
+    const need = b.dataset.need.split(",").filter((k) => !state.skills.includes(k));
+    need.forEach((k) => missing.add(k));
+    b.disabled = need.length > 0;
+    b.title = need.length ? `Not loaded: start skills.py with ${need.map((k) => FLAG[k]).join(" ")}` : "";
+  });
+  $("bgetup").disabled = !state.skills.includes("getup");
+  $("posenote").textContent = missing.size ? `Not loaded: add ${[...missing].map((k) => FLAG[k]).join(" ")} to the skills.py command.` : "";
+}
 document.querySelectorAll("kbd[data-k]").forEach((el) => {
   el.addEventListener("pointerdown", (e) => { e.preventDefault(); held.add(el.dataset.k); showKeys(); });
   for (const ev of ["pointerup", "pointerleave", "pointercancel"]) el.addEventListener(ev, () => { held.delete(el.dataset.k); showKeys(); });
@@ -334,6 +350,7 @@ window.addEventListener("keydown", (e) => {
   if (k === " ") { post("api/request", { what: "pause" }); e.preventDefault(); }
   else if (k === "r") post("api/request", { what: "switch" });
   else if (k === "g") post("api/request", { what: "getup" });
+  else if (k === "1" || k === "2" || k === "3") post("api/request", { what: { 1: "stand", 2: "crouch", 3: "sit" }[k] });
 });
 window.addEventListener("keyup", (e) => { shift = e.shiftKey; held.delete(e.key.toLowerCase()); showKeys(); });
 // Leaving the page stops the duck.
@@ -359,6 +376,7 @@ async function poll() {
     render();
     renderJoints();
     renderTilt();
+    renderPoseButtons();
   } catch (e) {
     $("conn").textContent = "skills app not running";
     $("conn").className = "pill bad";

@@ -40,7 +40,7 @@ SHARED = ("/duck_model.json", "/vendor/")
 DRIVE_TIMEOUT = 0.4  # s without a /api/drive message before the page's walk command is dropped
 # Same ranges as the Xbox pad and the terminal keys: forward, sideways, turn.
 DRIVE_RANGE = ((-0.15, 0.15), (-0.2, 0.2), (-1.0, 1.0))
-REQUESTS = ("pause", "switch", "getup")
+REQUESTS = ("pause", "switch", "getup", "stand", "crouch", "sit")
 TILT_STEPS = 250  # control steps of roll/pitch kept for the average (5 s at 50 Hz)
 ESTOP_BACKUP = 0.3  # s: if the control loop hasn't cut torque by then, the web thread does
 
@@ -258,7 +258,7 @@ def _demo(port):
     home = [0.002, 0.053, -0.63, 1.368, -0.784, 0, 0, 0, 0, -0.003, -0.065, 0.635, 1.379, -0.796]
     plan = [("walk", 8), ("posture", 5), ("express", 5), ("lookat", 5), ("sit", 4), ("getup", 4), ("walk", 6),
             ("safefall", 2), ("getup", 4)]
-    lv = LiveView(names, ["walk", "posture", "sit", "getup", "safefall", "express", "lookat"], port)
+    lv = LiveView(names, ["walk", "posture", "getup", "safefall", "express", "lookat"], port)
     lv.capture_stdout()
 
     def demo_estop():
