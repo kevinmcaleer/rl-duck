@@ -4,6 +4,30 @@
 the Xbox controller: walk, posture (crouch and stand tall), sit and get up.
 Only `--walk` is required; each other skill is there when you pass its ONNX.
 
+## One command: every policy in ~/policies
+
+```
+~/rl-duck/runtime/skills/duck_skills.sh
+```
+
+It activates the runtime's virtualenv (`open-duck_mini-runtime`), sets
+`DUCK_IMU_REMAP` for this duck, and loads the newest `<skill>_*.onnx` in
+`~/policies` for each skill (walk, posture, sit, getup, rollover, safefall,
+express, lookat, oneleg, jump), leaving out any it can't find. It prints what
+it loaded, then runs `skills.py ... -p 32 --cutoff_frequency 40`. Extra
+arguments go to `skills.py` (`--keyboard`, `--web 0`, `--fall safefall` ...).
+Pin or drop one skill with its name in capitals: `WALK=~/policies/walk_m6b.onnx`
+or `JUMP=none`. Big-step walks (`walk_m12*`) are skipped unless pinned, since
+they need `--walk_ref`.
+
+To make it `duck-skills` from anywhere, once:
+
+```
+echo "alias duck-skills='~/rl-duck/runtime/skills/duck_skills.sh'" >> ~/.bashrc && source ~/.bashrc
+```
+
+## By hand
+
 ```
 cd ~/Open_Duck_Mini_Runtime/scripts
 python ~/rl-duck/runtime/skills/skills.py \
