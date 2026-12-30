@@ -133,6 +133,12 @@ class FeetechBus:
     def torque(self, sid, on):
         self.write_u8(sid, TORQUE_ENABLE, 1 if on else 0)
 
+    def all_torque_off(self):
+        """Emergency stop: one broadcast packet turns torque off on every servo at once."""
+        for _ in range(2):
+            self._txrx(0xFE, 0x03, bytes([TORQUE_ENABLE, 0]))
+            time.sleep(0.002)
+
     def read_angle_limits(self, sid):
         return self.read_u16(sid, MIN_ANGLE_LIMIT), self.read_u16(sid, MAX_ANGLE_LIMIT)
 
@@ -190,6 +196,10 @@ class SimBus:
 
     def torque(self, sid, on):
         self.s[sid]["torque"] = 1 if on else 0
+
+    def all_torque_off(self):
+        for s in self.s.values():
+            s["torque"] = 0
 
     def write_u8(self, sid, addr, v):
         key = {TORQUE_ENABLE: "torque", ACCELERATION: "acc", LOCK: None}.get(addr)

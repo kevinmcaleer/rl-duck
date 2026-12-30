@@ -19,8 +19,22 @@
   <label class="toggle"><input type="checkbox" id="arcs" checked> range arcs</label>
   <button id="save">Save offsets &amp; limits</button>
   <button id="hw">Write limits to servos…</button>
-  <button id="limp" class="danger" title="Esc">ALL LIMP (Esc)</button>
+  <button id="estop" class="estop" title="Space or Esc">EMERGENCY STOP<small>Space / Esc</small></button>
 </header>
+<nav id="tools">
+  <b>Torque</b>
+  <button id="torqueon" class="primary">Torque ON (all joints)</button>
+  <button id="torqueoff">Torque OFF (all)</button>
+  <label>strength <select id="tpct"></select></label>
+  <span class="sep"></span>
+  <b>Pose</b>
+  <select id="pose"></select>
+  <button id="posego" class="primary">Move slowly</button>
+  <label>speed <select id="pspeed"></select></label>
+  <button id="posestop">Stop moving</button>
+  <button id="posesave">Save current as pose…</button>
+  <span id="moving"></span>
+</nav>
 <main>
   <section id="view">
     <canvas id="c"></canvas>
@@ -33,6 +47,7 @@
     <div id="views">
       <button data-view="front">Front</button><button data-view="side">Side</button>
       <button data-view="back">Back</button><button data-view="top">Top</button>
+      <button data-view="quad">Single view</button>
     </div>
   </section>
   <aside>
