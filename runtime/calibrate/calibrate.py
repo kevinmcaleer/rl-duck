@@ -45,18 +45,29 @@ JOINTS = [
 IDS = dict(JOINTS)
 
 # Gentle move settings, used only while a joint is held.
-HOLD_SPEED = 300        # steps/s, about 0.46 rad/s (26 deg/s)
+HOLD_SPEED = 300        # steps/s, about 0.46 rad/s (26 deg/s): the servo's own top speed while held
 HOLD_ACC = 10
-HOLD_TORQUE = 350       # per mille of full torque (35 %)
-STALL_LOAD = 30.0       # % load; held longer than STALL_TIME, the joint is released
+TORQUE_LEVELS = (20, 35, 50, 70)  # % of full torque the page can pick; 35 by default
+STALL_FRACTION = 0.85   # load at this share of the torque level, for STALL_TIME, lets the joint go
 STALL_TIME = 0.6
-DEFAULT_MARGIN = math.radians(5)
+DEFAULT_MARGIN = 0.0  # extra cushion inside the min/max you set; 0 = exactly where you set them
+POSE_SPEEDS = (5, 10, 20, 30)     # deg/s for moving to a pose; 10 by default
+WATCHDOG = 1.5          # s without the page polling while torque is on -> emergency stop
+
+HEAD = ("neck_pitch", "head_pitch", "head_yaw", "head_roll")
+
+
+def _model():
+    with open(os.path.join(HERE, "web", "duck_model.json")) as f:
+        return json.load(f)
 
 
 def load_model_ranges():
-    with open(os.path.join(HERE, "web", "duck_model.json")) as f:
-        model = json.load(f)
-    return {b["joint"]["name"]: b["joint"]["range"] for b in model["bodies"] if b["joint"]}
+    return {b["joint"]["name"]: b["joint"]["range"] for b in _model()["bodies"] if b["joint"]}
+
+
+def _model_home():
+    return dict(_model()["home"])
 
 
 class Calibrator:
@@ -74,6 +85,13 @@ class Calibrator:
         self.hw_limits = {}
         self.events = []
         self.dirty = False
+        self.torque_pct = 35
+        self.pose_speed = math.radians(10)
+        self.targets = {}       # name -> pose target (rad) the motion loop ramps the goal towards
+        self.moving_to = None
+        self.last_poll = time.time()
+        self.poses_path = os.path.join(os.path.dirname(limits_path), "duck_poses.json")
+        self.user_poses = self._read_json(self.poses_path) or {}
 
         self.config = self._read_json(config_path) or {}
         self.saved_offsets = {n: float(self.config.get("joints_offsets", {}).get(n, 0.0)) for n, _ in JOINTS}
@@ -133,13 +151,39 @@ class Calibrator:
                         self.status[n] = None
                         self.errors[n] = str(e)
             self._check_stalls()
+            if self.held and time.time() - self.last_poll > WATCHDOG:
+                self.estop("the page stopped talking to the Pi")
             time.sleep(max(0.0, 0.05 - (time.time() - t0)))
+
+    def motion_forever(self):
+        """Ramp held joints towards their pose targets together, at pose_speed."""
+        dt = 0.02
+        while True:
+            time.sleep(dt)
+            with self.lock:
+                if not self.targets:
+                    continue
+                rem = {n: t - self.goal[n] for n, t in self.targets.items() if n in self.held}
+                if not rem:
+                    self.targets.clear()
+                    continue
+                biggest = max(abs(v) for v in rem.values())
+                f = 1.0 if biggest < 1e-4 else min(1.0, self.pose_speed * dt / biggest)
+                for n, r in rem.items():
+                    try:
+                        self.move(n, self.goal[n] + r * f, keep_target=True)
+                    except Exception as e:  # noqa: BLE001
+                        self.log(f"{n}: {e}")
+                if f >= 1.0:
+                    self.targets.clear()
+                    self.log(f"reached pose {self.moving_to}")
+                    self.moving_to = None
 
     def _check_stalls(self):
         with self.lock:
             for n in list(self.held):
                 s = self.status[n]
-                if s and abs(s["load"]) >= STALL_LOAD:
+                if s and abs(s["load"]) >= STALL_FRACTION * self.torque_pct:
                     self.stall_since.setdefault(n, time.time())
                     if time.time() - self.stall_since[n] > STALL_TIME:
                         self.release(n)
@@ -163,7 +207,7 @@ class Calibrator:
         s = self.status[n]
         return None if s is None else s["rad"] - self.offsets[n]
 
-    def hold(self, n):
+    def hold(self, n, quiet=False):
         sid = IDS[n]
         with self.lock:
             if n in self.held:
@@ -182,19 +226,22 @@ class Calibrator:
                 "speed": self.bus.read_u16(sid, ft.GOAL_SPEED),
                 "tlim": self.bus.read_u16(sid, ft.TORQUE_LIMIT),
             }
-            self.bus.write_u16(sid, ft.TORQUE_LIMIT, HOLD_TORQUE)
+            self.bus.write_u16(sid, ft.TORQUE_LIMIT, self.torque_pct * 10)
             self.bus.write_u8(sid, ft.ACCELERATION, HOLD_ACC)
             self.bus.write_u16(sid, ft.GOAL_SPEED, HOLD_SPEED)
             self.bus.write_u16(sid, ft.GOAL_POSITION, s["raw"])
             self.bus.torque(sid, True)
             self.held[n] = saved
             self.goal[n] = q
-            self.log(f"{n}: holding at {math.degrees(q):.1f} deg (gentle)")
+            if not quiet:
+                self.log(f"{n}: torque on, holding at {math.degrees(q):.1f} deg ({self.torque_pct}% torque)")
 
-    def move(self, n, target):
+    def move(self, n, target, keep_target=False):
         with self.lock:
             if n not in self.held:
-                raise RuntimeError(f"press Hold on {n} first")
+                raise RuntimeError(f"turn torque on for {n} first")
+            if not keep_target:  # a manual move cancels a pose move for that joint
+                self.targets.pop(n, None)
             lo, hi = self.limits[n]
             q = min(max(float(target), lo), hi)
             raw = ft.rad_to_raw(q + self.offsets[n])
@@ -208,6 +255,7 @@ class Calibrator:
         with self.lock:
             saved = self.held.pop(n, None)
             self.goal.pop(n, None)
+            self.targets.pop(n, None)
             self.stall_since.pop(n, None)
             try:
                 self.bus.torque(sid, False)
@@ -226,6 +274,105 @@ class Calibrator:
                     self.bus.torque(sid, False)
             except Exception as e:  # noqa: BLE001
                 print(f"could not turn off {n} (ID {sid}): {e}")
+
+    def estop(self, why="emergency stop"):
+        """Torque off on every servo first (one broadcast packet), tidy up after."""
+        try:
+            self.bus.all_torque_off()
+        except Exception as e:  # noqa: BLE001
+            print(f"broadcast torque off failed: {e}")
+        with self.lock:
+            self.targets.clear()
+            self.moving_to = None
+            held = list(self.held)
+        self.release_all()
+        self.log(f"EMERGENCY STOP ({why}): all torque off" + (f", was holding {len(held)} joints" if held else ""))
+
+    def hold_all(self, names=None):
+        skipped = []
+        for n, _ in JOINTS:
+            if names and n not in names:
+                continue
+            try:
+                self.hold(n, quiet=True)
+            except Exception as e:  # noqa: BLE001
+                skipped.append(str(e))
+        self.log(f"torque on for {len(self.held)} joints, holding where they are ({self.torque_pct}% torque)")
+        if skipped:
+            self.log("torque NOT turned on for: " + "; ".join(skipped))
+        return skipped
+
+    def set_torque_level(self, pct):
+        pct = int(pct)
+        if pct not in TORQUE_LEVELS:
+            raise ValueError(f"torque level must be one of {TORQUE_LEVELS}")
+        with self.lock:
+            self.torque_pct = pct
+            for n in self.held:
+                self.bus.write_u16(IDS[n], ft.TORQUE_LIMIT, pct * 10)
+        self.log(f"torque level {pct}%")
+
+    def set_pose_speed(self, deg):
+        if int(deg) not in POSE_SPEEDS:
+            raise ValueError(f"speed must be one of {POSE_SPEEDS}")
+        self.pose_speed = math.radians(int(deg))
+
+    def poses(self):
+        home = {n: v for n, v in _model_home().items()}
+        built = {
+            "Standing (walk start pose)": home,
+            "Zero (every joint at 0)": {n: 0.0 for n, _ in JOINTS},
+            "Head centred (head joints at 0)": {n: 0.0 for n in HEAD},
+            # In the model, + neck/head pitch tips the head back, + head yaw turns it to the duck's left.
+            "Head look up": {"neck_pitch": 0.3, "head_pitch": 0.3, "head_yaw": 0.0, "head_roll": 0.0},
+            "Head look down": {"neck_pitch": -0.15, "head_pitch": -0.4, "head_yaw": 0.0, "head_roll": 0.0},
+            "Head turn left": {"head_yaw": 0.6},
+            "Head turn right": {"head_yaw": -0.6},
+        }
+        return built, self.user_poses
+
+    def go_pose(self, name):
+        built, user = self.poses()
+        pose = built.get(name) or user.get(name)
+        if pose is None:
+            raise RuntimeError(f"no pose called {name}")
+        with self.lock:
+            not_held = [n for n in pose if n not in self.held]
+            if not_held:
+                raise RuntimeError("turn torque on first for: " + ", ".join(not_held))
+            clamped = []
+            for n, v in pose.items():
+                lo, hi = self.limits[n]
+                t = min(max(v, lo), hi)
+                if abs(t - v) > 1e-3:
+                    clamped.append(n)
+                self.targets[n] = t
+            self.moving_to = name
+        self.log(f"moving to {name} at {math.degrees(self.pose_speed):.0f} deg/s"
+                 + (f" (kept inside safe range: {', '.join(clamped)})" if clamped else ""))
+
+    def stop_motion(self):
+        with self.lock:
+            self.targets.clear()
+            self.moving_to = None
+
+    def save_pose(self, name):
+        name = str(name).strip()[:40]
+        if not name:
+            raise ValueError("give the pose a name")
+        with self.lock:
+            q = {n: round(self.joint_pos(n), 4) for n, _ in JOINTS if self.status[n] is not None}
+        if len(q) < len(JOINTS):
+            raise RuntimeError("some servos are not answering")
+        self.user_poses[name] = q
+        with open(self.poses_path, "w") as f:
+            json.dump(self.user_poses, f, indent=4)
+        self.log(f"saved pose {name} to {self.poses_path}")
+
+    def delete_pose(self, name):
+        self.user_poses.pop(name, None)
+        with open(self.poses_path, "w") as f:
+            json.dump(self.user_poses, f, indent=4)
 
     def set_zero_here(self, n):
         with self.lock:
@@ -254,12 +401,12 @@ class Calibrator:
                 raise RuntimeError("release the joint and push it to its end stop by hand")
             other = self.stops[n].get("max" if which == "min" else "min")
             if other is not None and ((which == "min" and q >= other) or (which == "max" and q <= other)):
-                raise RuntimeError(f"that is past the other end stop ({math.degrees(other):.0f} deg)")
+                raise RuntimeError(f"that is past the other limit ({math.degrees(other):.0f} deg)")
             self.stops[n][which] = round(q, 4)
             self._recompute_limit(n)
             self.dirty = True
             lo, hi = self.limits[n]
-            self.log(f"{n}: {which} end stop at {math.degrees(q):.1f} deg; safe range now "
+            self.log(f"{n}: {which.upper()} set at {math.degrees(q):.1f} deg; allowed range now "
                      f"{math.degrees(lo):.1f}..{math.degrees(hi):.1f} deg (not saved yet)")
 
     def clear_stops(self, n):
@@ -270,7 +417,7 @@ class Calibrator:
 
     def set_margin(self, deg):
         with self.lock:
-            self.margin = math.radians(max(1.0, min(20.0, float(deg))))
+            self.margin = math.radians(max(0.0, min(20.0, float(deg))))
             for n, _ in JOINTS:
                 self._recompute_limit(n)
             self.dirty = True
@@ -302,14 +449,18 @@ class Calibrator:
         off = self.saved_offsets[n]
         return (min(max(ft.rad_to_raw(lo + off), 0), 4095), min(max(ft.rad_to_raw(hi + off), 0), 4095))
 
-    def write_hw_limits(self, clear=False):
+    def write_hw_limits(self, clear=False, only=None):
         with self.lock:
             if self.dirty and not clear:
                 raise RuntimeError("save first, so the servo limits match the saved offsets")
-            if self.held:
-                raise RuntimeError("release all joints first")
+            if self.held and not only:
+                raise RuntimeError("turn torque off on all joints first")
+            if only and only in self.held:
+                raise RuntimeError(f"turn torque off on {only} first")
             done = []
             for n, sid in JOINTS:
+                if only and n != only:
+                    continue
                 lo, hi = (0, 4095) if clear else self.hw_raw_limits(n)
                 self.bus.write_angle_limits(sid, lo, hi)
                 done.append(f"{n} {lo}..{hi}")
@@ -333,7 +484,11 @@ class Calibrator:
                                                           ft.raw_to_rad(hw[1]) - self.saved_offsets[n]],
                     "hw_raw": hw, "hw_planned": list(self.hw_raw_limits(n)),
                 })
-            return {"joints": joints, "dirty": self.dirty, "margin_deg": math.degrees(self.margin),
+            built, user = self.poses()
+            return {"joints": joints, "dirty": self.dirty, "torque_pct": self.torque_pct,
+                    "torque_levels": TORQUE_LEVELS, "pose_speed": round(math.degrees(self.pose_speed)),
+                    "pose_speeds": POSE_SPEEDS, "moving_to": self.moving_to,
+                    "poses": list(built), "user_poses": list(user), "margin_deg": math.degrees(self.margin),
                     "events": self.events[-8:], "config_path": self.config_path,
                     "limits_path": self.limits_path}
 
@@ -359,6 +514,7 @@ def make_handler(cal):
 
         def do_GET(self):
             if self.path.startswith("/api/state"):
+                cal.last_poll = time.time()
                 return self._json(cal.snapshot())
             return super().do_GET()
 
@@ -379,6 +535,22 @@ def make_handler(cal):
                     cal.release(j)
                 elif act == "release_all":
                     cal.release_all()
+                elif act == "estop":
+                    cal.estop(req.get("why", "button"))
+                elif act == "hold_all":
+                    res = cal.hold_all(req.get("joints"))
+                elif act == "torque_level":
+                    cal.set_torque_level(req["pct"])
+                elif act == "pose_speed":
+                    cal.set_pose_speed(req["deg"])
+                elif act == "pose":
+                    cal.go_pose(req["name"])
+                elif act == "stop_motion":
+                    cal.stop_motion()
+                elif act == "save_pose":
+                    cal.save_pose(req["name"])
+                elif act == "delete_pose":
+                    cal.delete_pose(req["name"])
                 elif act == "zero":
                     cal.set_zero_here(j)
                 elif act == "nudge":
@@ -393,6 +565,9 @@ def make_handler(cal):
                     cal.save()
                 elif act == "write_hw_limits":
                     cal.write_hw_limits(clear=bool(req.get("clear")))
+                elif act == "lock_joint":  # save, then write just this joint's limits into its servo
+                    cal.save()
+                    cal.write_hw_limits(only=j)
                 elif act == "revert":
                     with cal.lock:
                         cal.offsets[j] = cal.saved_offsets[j]
@@ -426,11 +601,12 @@ def main():
     cal.read_hw_limits()
 
     threading.Thread(target=cal.poll_forever, daemon=True).start()
+    threading.Thread(target=cal.motion_forever, daemon=True).start()
     srv = ThreadingHTTPServer(("0.0.0.0", a.http), make_handler(cal))
 
     def stop(*_):
         print("\nTurning all servos off and restoring their speed and torque settings.")
-        cal.release_all()
+        cal.estop("Ctrl+C on the Pi")
         os._exit(0)
 
     signal.signal(signal.SIGINT, stop)

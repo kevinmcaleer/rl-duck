@@ -35,13 +35,75 @@ const grid = new THREE.GridHelper(1, 20, 0x3a404d, 0x262a33);
 grid.rotation.x = Math.PI / 2;
 scene.add(grid);
 
+// Quad view: three fixed orthographic views and the orbit camera.
+const TARGET = new THREE.Vector3(0, 0, 0.2);
+function ortho(dir, up) {
+  const c = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.01, 10);
+  c.up.fromArray(up);
+  c.position.copy(TARGET).add(new THREE.Vector3(...dir));
+  c.lookAt(TARGET);
+  c.userData.half = 0.3;
+  return c;
+}
+const CELLS = [
+  { label: "Front", cam: ortho([1, 0, 0], [0, 0, 1]) },
+  { label: "Side (duck's left)", cam: ortho([0, 1, 0], [0, 0, 1]) },
+  { label: "Top (front is up)", cam: ortho([0, 0, 1], [1, 0, 0]) },
+  { label: "Quarter (drag to orbit)", cam: camera, orbit: true },
+];
+let quad = localStorage.getItem("duckcal.quad") !== "0";
+const labels = CELLS.map((c) => {
+  const el = document.createElement("div");
+  el.className = "cell-label";
+  el.textContent = c.label;
+  document.getElementById("view").append(el);
+  return el;
+});
+
+function layout() {
+  const r = canvas.getBoundingClientRect();
+  const w = r.width, h = r.height;
+  if (!quad) return [{ ...CELLS[3], x: 0, y: 0, w, h }];
+  const hw = Math.floor(w / 2), hh = Math.floor(h / 2);
+  return CELLS.map((c, i) => ({ ...c, x: (i % 2) * hw, y: Math.floor(i / 2) * hh, w: i % 2 ? w - hw : hw, h: i < 2 ? hh : h - hh }));
+}
+
 function resize() {
   const r = canvas.parentElement.getBoundingClientRect();
   renderer.setSize(r.width, r.height, false);
-  camera.aspect = r.width / r.height;
-  camera.updateProjectionMatrix();
+  for (const c of layout()) {
+    const a = c.w / c.h;
+    if (c.cam.isOrthographicCamera) {
+      const hh = c.cam.userData.half;
+      Object.assign(c.cam, { left: -hh * a, right: hh * a, top: hh, bottom: -hh });
+    } else c.cam.aspect = a;
+    c.cam.updateProjectionMatrix();
+  }
+  const cells = layout();
+  labels.forEach((el, i) => {
+    const c = cells.find((x) => x.label === CELLS[i].label);
+    el.hidden = !quad || !c;
+    if (c) Object.assign(el.style, { left: c.x + 8 + "px", top: c.y + 6 + "px" });
+  });
+  document.getElementById("view").classList.toggle("quad", quad);
 }
 window.addEventListener("resize", resize);
+
+function cellAt(e) {
+  const r = canvas.getBoundingClientRect();
+  const x = e.clientX - r.left, y = e.clientY - r.top;
+  return layout().find((c) => x >= c.x && x < c.x + c.w && y >= c.y && y < c.y + c.h);
+}
+// Only the quarter view orbits; the wheel zooms the fixed views.
+canvas.addEventListener("pointermove", (e) => { if (!e.buttons) controls.enabled = !!cellAt(e)?.orbit; });
+canvas.addEventListener("pointerdown", (e) => { controls.enabled = !!cellAt(e)?.orbit; }, true);
+canvas.addEventListener("wheel", (e) => {
+  const c = cellAt(e);
+  if (!c || c.orbit) return;
+  e.preventDefault();
+  c.cam.userData.half = Math.min(0.8, Math.max(0.06, c.cam.userData.half * (e.deltaY > 0 ? 1.1 : 0.9)));
+  resize();
+}, { passive: false });
 
 const Z = new THREE.Vector3(0, 0, 1);
 const mjQuat = (q) => new THREE.Quaternion(q[1], q[2], q[3], q[0]);
@@ -180,7 +242,13 @@ function loop() {
     }
   }
   controls.update();
-  renderer.render(scene, camera);
+  const H = canvas.getBoundingClientRect().height;
+  renderer.setScissorTest(true);
+  for (const c of layout()) {
+    renderer.setViewport(c.x, H - c.y - c.h, c.w, c.h);
+    renderer.setScissor(c.x, H - c.y - c.h, c.w, c.h);
+    renderer.render(scene, c.cam);
+  }
 }
 
 // click a part to select its joint
@@ -190,7 +258,10 @@ canvas.addEventListener("pointerdown", (e) => (downAt = [e.clientX, e.clientY]))
 canvas.addEventListener("pointerup", (e) => {
   if (!downAt || Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 4 || !real) return;
   const r = canvas.getBoundingClientRect();
-  ray.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), camera);
+  const c = cellAt(e);
+  if (!c) return;
+  const x = e.clientX - r.left - c.x, y = e.clientY - r.top - c.y;
+  ray.setFromCamera(new THREE.Vector2((x / c.w) * 2 - 1, -(y / c.h) * 2 + 1), c.cam);
   const hit = ray.intersectObjects(real.meshes, false).find((h) => h.object.userData.joint);
   if (hit) select(hit.object.userData.joint);
 });
@@ -198,6 +269,13 @@ canvas.addEventListener("pointerup", (e) => {
 const VIEWS = { front: [1, 0, 0.25], back: [-1, 0, 0.25], side: [0, 1, 0.25], top: [0.001, 0, 1.1] };
 document.querySelectorAll("#views button").forEach((b) =>
   b.addEventListener("click", () => {
+    if (b.dataset.view === "quad") {
+      quad = !quad;
+      localStorage.setItem("duckcal.quad", quad ? "1" : "0");
+      b.textContent = quad ? "Single view" : "Quad view";
+      resize();
+      return;
+    }
     camera.position.fromArray(VIEWS[b.dataset.view]);
     controls.target.set(0, 0, 0.2);
     controls.update();
@@ -254,6 +332,7 @@ function rowClass(j) {
 
 function render() {
   document.getElementById("dirty").hidden = !state.dirty;
+  renderTools();
   const by = Object.fromEntries(state.joints.map((j) => [j.name, j]));
   let h = "";
   for (const [g, names] of GROUPS) {
@@ -262,7 +341,7 @@ function render() {
       const j = by[n];
       h += `<div class="joint ${rowClass(j)} ${n === selected ? "sel" : ""}" data-j="${n}">
         <span class="id">${j.id}</span>
-        <div><span class="name">${nice(n)}</span>${j.held ? '<span class="held">HELD</span>' : ""}${bar(j)}</div>
+        <div><span class="name">${nice(n)}</span>${j.held ? '<span class="held">TORQUE ON</span>' : ""}${bar(j)}</div>
         <span class="deg">${j.status ? fmt(j.q) : "no reply"}</span></div>`;
     }
   }
@@ -294,21 +373,28 @@ function renderDetail(j) {
           <button data-n="0.0035">+0.2°</button><button data-n="0.0175">+1°</button>
           <button data-a="revert">Undo</button>
         </div></div>
-      <div class="step"><b>2 · Find the real end stops</b>
-        <p>Gently push the joint by hand until it first touches something (don't force it) and press Mark.
-        Do both ends. The safe range is kept
-        <input id="margin" type="number" min="1" max="20" step="1" style="width:46px" value="${state.margin_deg.toFixed(0)}">° inside the stops (all joints).</p>
+      <div class="step limits"><b>2 · Set MIN and MAX limits</b>
+        <p>With the joint limp, move it by hand to the furthest it should ever go one way and press <b>Set MIN here</b>,
+        then the other way and press <b>Set MAX here</b>. Then press <b>Lock into servo</b>: the servo itself will refuse
+        to go past them, whatever program drives it.</p>
+        <div class="minmax">
+          <div><span>MIN</span><b id="vmin">—</b><button class="primary" data-s="min" ${j.held ? "disabled" : ""}>Set MIN here</button></div>
+          <div><span>now</span><b id="vnow">—</b></div>
+          <div><span>MAX</span><b id="vmax">—</b><button class="primary" data-s="max" ${j.held ? "disabled" : ""}>Set MAX here</button></div>
+        </div>
         <div class="row">
-          <button data-s="min" ${j.held ? "disabled" : ""}>Mark min stop here</button>
-          <button data-s="max" ${j.held ? "disabled" : ""}>Mark max stop here</button>
-          <button data-a="clear_stops">Clear stops</button>
-        </div></div>
-      <div class="step"><b>3 · Test it gently</b>
-        <p>Hold turns on this joint only, at 35% torque and slow speed, and lets go if it pushes against something.
-        The slider cannot leave the safe range.</p>
+          <button class="lock" data-a="lock_joint" ${j.held ? "disabled" : ""}>Lock into servo</button>
+          <button data-a="clear_stops">Clear MIN/MAX</button>
+          <span id="lockstate"></span>
+        </div>
+        <p style="margin-top:6px">Extra cushion inside MIN/MAX:
+        <input id="margin" type="number" min="0" max="20" step="1" style="width:46px" value="${state.margin_deg.toFixed(0)}">° (all joints).</p></div>
+      <div class="step"><b>3 · Test it with torque on</b>
+        <p>Torque on powers this joint only, at the torque level above and slow speed, and lets go if it pushes
+        against something. The slider cannot go past MIN or MAX.</p>
         <div class="row">
-          ${j.held ? '<button data-a="release">Release</button><button id="go0">Go to 0°</button>'
-                   : '<button class="primary" data-a="hold">Hold</button>'}
+          ${j.held ? '<button data-a="release">Torque off</button><button id="go0">Go to 0°</button>'
+                   : '<button class="primary" data-a="hold">Torque on</button>'}
           <span id="goal"></span>
         </div>
         <input id="slider" type="range" step="0.005" ${j.held ? "" : "disabled"}></div>`;
@@ -330,14 +416,20 @@ function renderDetail(j) {
   s.min = j.limits[0]; s.max = j.limits[1];
   if (!dragging) s.value = j.held && j.goal != null ? j.goal : j.q ?? 0;
   d.querySelector("#goal").textContent = j.held ? `goal ${fmt(j.goal)}` : "";
+  d.querySelector("#vmin").textContent = fmt(j.limits[0]);
+  d.querySelector("#vmax").textContent = fmt(j.limits[1]);
+  d.querySelector("#vnow").textContent = fmt(j.q);
+  const locked = j.hw_raw && j.hw_raw[0] === j.hw_planned[0] && j.hw_raw[1] === j.hw_planned[1] && j.offset === j.saved_offset;
+  d.querySelector("#lockstate").innerHTML = j.hw_raw && j.hw_raw[0] === 0 && j.hw_raw[1] === 4095
+    ? '<span class="tag bad">servo not locked</span>' : locked ? '<span class="tag ok">locked in servo</span>' : '<span class="tag warn">servo has different limits</span>';
   const st = j.status;
   const off = j.offset === j.saved_offset ? `${j.offset.toFixed(4)} rad` : `<b>${j.offset.toFixed(4)}</b> rad (saved ${j.saved_offset.toFixed(4)})`;
   const hw = j.hw_raw ? (j.hw_raw[0] === 0 && j.hw_raw[1] === 4095 ? "none (full range)" : `${fmt(j.hw_limits[0])} … ${fmt(j.hw_limits[1])}`) : "unknown";
   d.querySelector("#kv").innerHTML = `
     <span>Position</span><span>${st ? fmt(j.q) + ` (raw ${st.raw})` : "no reply: " + j.error}</span>
     <span>Offset</span><span>${off}</span>
-    <span>Safe range</span><span>${fmt(j.limits[0])} … ${fmt(j.limits[1])}</span>
-    <span>End stops</span><span>${fmt(j.stops.min)} … ${fmt(j.stops.max)}</span>
+    <span>Allowed (MIN … MAX)</span><span>${fmt(j.limits[0])} … ${fmt(j.limits[1])}</span>
+    <span>Where you set them</span><span>${fmt(j.stops.min)} … ${fmt(j.stops.max)}</span>
     <span>Model range</span><span>${fmt(j.model_range[0])} … ${fmt(j.model_range[1])}</span>
     <span>Servo's own limits</span><span>${hw}</span>
     <span>Load · temp · volts</span><span>${st ? `${st.load.toFixed(0)}% · ${st.temp}°C · ${st.volt.toFixed(1)} V` : "—"}</span>`;
@@ -356,8 +448,47 @@ ghostSel.id = "ghost";
 ghostSel.innerHTML = `<option value="joint">ghost: selected joint at 0°</option><option value="zero">ghost: whole duck at 0°</option>
   <option value="home">ghost: standing pose</option><option value="off">ghost: off</option>`;
 document.getElementById("ghost").parentElement.replaceWith(ghostSel);
-document.getElementById("limp").addEventListener("click", () => api("release_all"));
-window.addEventListener("keydown", (e) => { if (e.key === "Escape") api("release_all"); });
+// Emergency stop: sent straight away, keepalive so it still goes if the page is closing.
+function estop() {
+  fetch("api/estop", { method: "POST", keepalive: true, headers: { "Content-Type": "application/json" }, body: '{"why":"button"}' });
+  document.body.classList.remove("stopped"); void document.body.offsetWidth; document.body.classList.add("stopped");
+}
+document.getElementById("estop").addEventListener("pointerdown", estop);
+window.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" || (e.key === " " && !["INPUT", "SELECT", "TEXTAREA"].includes(e.target.tagName))) {
+    e.preventDefault();
+    estop();
+  }
+});
+document.getElementById("torqueon").addEventListener("click", async () => {
+  const r = await api("hold_all");
+  if (r.ok && r.result && r.result.length) toast("Torque not turned on for: " + r.result.join("; "));
+});
+document.getElementById("torqueoff").addEventListener("click", () => api("release_all"));
+document.getElementById("tpct").addEventListener("change", (e) => api("torque_level", { pct: +e.target.value }));
+document.getElementById("pspeed").addEventListener("change", (e) => api("pose_speed", { deg: +e.target.value }));
+document.getElementById("posego").addEventListener("click", () => api("pose", { name: document.getElementById("pose").value }));
+document.getElementById("posestop").addEventListener("click", () => api("stop_motion"));
+document.getElementById("posesave").addEventListener("click", () => {
+  const name = prompt("Name for the current pose");
+  if (name) api("save_pose", { name });
+});
+let toolsKey = "";
+function renderTools() {
+  const key = [state.poses, state.user_poses, state.torque_pct, state.pose_speed].join("|");
+  if (key !== toolsKey) {
+    toolsKey = key;
+    const opt = (v, t, sel) => `<option value="${v}" ${sel ? "selected" : ""}>${t}</option>`;
+    const keep = document.getElementById("pose").value;
+    document.getElementById("pose").innerHTML = state.poses.map((p) => opt(p, p, p === keep)).join("")
+      + (state.user_poses.length ? '<optgroup label="Your poses">' + state.user_poses.map((p) => opt(p, p, p === keep)).join("") + "</optgroup>" : "");
+    document.getElementById("tpct").innerHTML = state.torque_levels.map((p) => opt(p, p + "%", p === state.torque_pct)).join("");
+    document.getElementById("pspeed").innerHTML = state.pose_speeds.map((p) => opt(p, p + "°/s", p === state.pose_speed)).join("");
+  }
+  const held = state.joints.filter((j) => j.held).length;
+  document.getElementById("torqueon").textContent = held ? `Torque ON (${held}/14)` : "Torque ON (all joints)";
+  document.getElementById("moving").textContent = state.moving_to ? `moving to ${state.moving_to}…` : "";
+}
 document.getElementById("save").addEventListener("click", () => api("save"));
 const dlg = document.getElementById("hwdlg");
 document.getElementById("hw").addEventListener("click", () => {
@@ -370,5 +501,6 @@ document.getElementById("hwgo").addEventListener("click", async () => { const r 
 document.getElementById("hwclear").addEventListener("click", async () => { const r = await api("write_hw_limits", { clear: true }); if (r.ok) dlg.close(); });
 document.getElementById("hwcancel").addEventListener("click", () => dlg.close());
 
+document.querySelector('[data-view="quad"]').textContent = quad ? "Single view" : "Quad view";
 init3d();
 poll();

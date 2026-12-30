@@ -6,16 +6,29 @@ A web page with a 3D duck that follows the real servos. Use it to:
 2. **Set each joint's zero** by lining the real duck up with the 3D model
    (writes `joints_offsets` in `~/duck_config.json`, the same values
    `find_soft_offsets.py` makes).
-3. **Measure each joint's real end stops** by hand, and keep a safe range a few
-   degrees inside them.
-4. **Write that safe range into the servos themselves**, so no program
-   (walk, skills, a test script, a wrong offset) can drive a joint into its end
-   stop again.
+3. **Set each joint's MIN and MAX** by moving it there by hand.
+4. **Lock MIN and MAX into the servos themselves**, so no program
+   (walk, skills, a test script, a wrong offset) can drive a joint past them.
+5. **Turn torque on** for all joints and **move slowly to poses** (standing,
+   zero, head up/down/left/right, or poses you save).
+
+The view shows four angles at once: front, side, top and a quarter view you
+can orbit (**Single view** switches to one big view). Scroll over a fixed view
+to zoom it.
+
+**EMERGENCY STOP** (the red button, Space or Esc) sends one broadcast packet
+that turns torque off on every servo at once. The Pi also does this by itself
+if the page stops talking to it for 1.5 s while any torque is on (closed tab,
+Wi-Fi drop).
 
 Unlike `find_soft_offsets.py`, nothing moves quickly: every servo starts limp,
-and a joint only gets torque when you press **Hold** on it. Then only that joint
-moves, at about 26 °/s and 35 % torque, it can't leave its safe range, and it
-lets go by itself if it pushes against something for more than half a second.
+and only gets torque when you turn it on (one joint, or **Torque ON** for all).
+Powered joints run at 35 % torque by default (20/35/50/70 % on the toolbar),
+the servo's own top speed is held to about 26 °/s, poses ramp all joints
+together at 10 °/s by default, nothing can be sent past MIN/MAX, and a joint
+lets go by itself if it pushes at near its torque level for more than half a
+second. 35 % is for a duck that is hung up or lying down; it may not hold the
+duck standing on the floor.
 
 ## Run it
 
@@ -29,8 +42,8 @@ python ~/rl-duck/runtime/calibrate/calibrate.py
 ```
 
 Then open **http://bdx01.local:8000** on your computer (it prints the address).
-`Esc` or **ALL LIMP** turns every servo off. Ctrl+C on the Pi turns them all off
-and puts back each held servo's speed and torque settings.
+Ctrl+C on the Pi turns them all off and puts back each powered servo's speed
+and torque settings.
 
 To try the page without the duck: `python calibrate.py --sim`.
 
@@ -49,12 +62,22 @@ stops you marked, blue is zero.
    way, the servo ID or wiring is wrong: fix that before going on.
 1. **Set zero.** Move the joint by hand until it matches the ghost, press **Set
    zero here**, then nudge (±0.2°, ±1°) until model and duck look the same.
-2. **End stops.** Push the joint gently until it first touches (don't force it)
-   and press **Mark min stop here**, then the other way and **Mark max stop
-   here**. The safe range is the model's range cut to 5° inside your stops (the
-   margin can be changed on the page).
-3. **Test.** Press **Hold** and use the slider. It can't go outside the safe
-   range. **Release** turns it back off.
+2. **MIN and MAX.** With the joint limp, move it by hand to the furthest it
+   should ever go one way and press **Set MIN here**, then the other way and
+   **Set MAX here**. Press **Lock into servo** to save and write that joint's
+   limits into its servo; the tag next to it says whether the servo is locked.
+   The limits are also kept inside the simulator model's range. An optional
+   cushion (degrees inside MIN/MAX, 0 by default) applies to all joints.
+3. **Test.** Press **Torque on** and use the slider. It can't go past MIN or
+   MAX. **Torque off** turns it back off.
+
+## Poses
+
+Press **Torque ON (all joints)**, pick a pose, pick a speed and press **Move
+slowly**. All joints start and finish together. **Stop moving** holds them
+where they are. **Save current as pose…** stores the duck's current pose in
+`~/duck_poses.json` (pose it by hand with torque off, or with the sliders).
+Any joint whose MIN/MAX is tighter than the pose stops at its limit.
 
 Then press **Save offsets & limits** (backs up `duck_config.json` first and
 writes `~/duck_joint_limits.json`), and **Write limits to servos…**, which shows
