@@ -49,7 +49,8 @@ Controls
     A pause, B sound, X projector, triggers antennas, as before
 
 Web page: http://<pi>:8001 shows the skill and a 3D duck; tick "Drive from
-this page" to walk with W A S D (see live_view.py).
+this page" to walk with W A S D (see live_view.py). http://<pi>:8001/ipad is a
+touch remote for an iPad mini, with the camera (see README.md).
 
 No Xbox pad? With no gamepad found (or with --keyboard) it is driven from the
 terminal it runs in, over SSH too: see keyboard_controller.py, or press h.
@@ -101,6 +102,8 @@ from mini_bdx_runtime.rl_utils import make_action_dict  # noqa: E402
 import v2_rl_walk_mujoco  # noqa: E402
 from v2_rl_walk_mujoco import HOME_DIR, RLWalk  # noqa: E402
 from keyboard_controller import KeyboardController, have_joystick  # noqa: E402
+from camera_link import CameraLink  # noqa: E402
+from head_ears import EarMoves, HeadControl  # noqa: E402
 from live_view import LiveView  # noqa: E402
 
 HEIGHT_RATE = 1.0  # height command units per second while the d-pad is held
@@ -108,6 +111,7 @@ SWITCH_PAUSE = 0.3  # s of holding still when switching skill
 ACTION_SCALE = {"sit": 1.0, "getup": 1.0, "rollover": 1.0, "safefall": 1.0,
                 "oneleg": 0.5, "jump": 1.0}  # others: --action_scale
 CROUCH_HEIGHT = -1.0  # posture height command for "crouch" (stand is 0)
+WALK_HEIGHT = 0.1  # asked to walk while crouched: stand up to within this of normal first
 SIT_AFTER_POSTURE = 1.0  # s in posture before sitting when asked to sit while walking
 JUMP_SECONDS = 1.5  # s of jump command per trigger pull
 JUMP_SETTLE = 1.5  # s of standing command after it, before posture
@@ -134,6 +138,8 @@ LIMP_MAX_SECONDS = 5.0  # get up anyway after this long, still or not
 BUS_FAIL_STEPS = 5  # failed servo reads in a row before it stops and checks each servo
 SKILL_SETTINGS = os.path.expanduser("~/duck_skills_enabled.json")  # skills turned off on the web page
 STANDING = ("walk", "posture", "express", "lookat", "oneleg", "jump")
+# Limits of the head commands: neck, pitch, yaw, roll (rad), as the Xbox pad's.
+HEAD_LOW, HEAD_HIGH = np.array([-0.34, -0.78, -0.5, -0.5]), np.array([1.1, 0.78, 0.5, 0.5])
 EXPECTED_IMU_REMAP = "0,1,0, 1,0,0, 0,0,-1"  # Kev's duck (rl-duck runtime/bno085)
 
 
@@ -213,6 +219,11 @@ class Skills(RLWalk):
         self.bus_failures = 0  # failed servo reads in a row
         self.height_target = None  # stand / crouch: height eases to this at HEIGHT_RATE
         self.eye_lights = None  # EyeLights, made on the first eye request
+        self.walk_when_up = False  # asked to walk while crouched: walk once stood up
+        self.head = HeadControl()  # page pad, nod/shake, face follow
+        self.ears = EarMoves()
+        self.ears_moving = False
+        self.camera = None  # CameraLink when the web page is on
         self.sit_at = None  # time to sit, after a short spell in posture (sit asked while walking)
 
     def set_look_target(self, yaw, pitch):
@@ -305,6 +316,7 @@ class Skills(RLWalk):
             pad.head_control_mode = self.walk_head_mode
         if new != "posture":
             self.sit_at = None
+            self.walk_when_up = False
         self.skill = new
         self.policy = self.policies[new]
         self.action_scale = ACTION_SCALE.get(new, self.base_action_scale)
@@ -514,6 +526,8 @@ class Skills(RLWalk):
         if not self.estopped:
             self.estopped = True
             self.paused = True
+            if self.camera is not None and self.camera.follow:
+                self.camera.send("follow", on=False)
             try:
                 self.hwi.turn_off()
             except Exception as e:  # noqa: BLE001
@@ -526,7 +540,7 @@ class Skills(RLWalk):
         """Hand the live web page what this step did (no extra servo reads)."""
         if self.live is None:
             return
-        extra = {"height": self.height}
+        extra = {"height": self.height, "height_target": self.height_target}
         if self.gesture:
             extra["gesture"] = self.gesture[0]
         if obs is None:
@@ -549,6 +563,7 @@ class Skills(RLWalk):
             print(f"Can't {what} now: busy with {self.skill}")
             return False
         self.sit_at = None
+        self.walk_when_up = False
         if what == "sit":
             if self.skill == "sit":
                 print("Already sitting")
@@ -577,8 +592,8 @@ class Skills(RLWalk):
             return True
         return False
 
-    def eye_request(self, what):
-        """Eyes on/off, blinking on/off, brighter, dimmer (web page and terminal)."""
+    def ensure_eyes(self):
+        """The eye LEDs, taken over from the runtime on first use. None if they can't be driven."""
         if self.eye_lights is None:
             if getattr(self.duck_config, "eyes", False) and getattr(self, "eyes", None) is not None:
                 # The runtime's blinking eyes hold the same pins: stop them first.
@@ -593,7 +608,15 @@ class Skills(RLWalk):
                 self.eye_lights = EyeLights()
             except Exception as e:  # noqa: BLE001
                 print(f"Eyes: {e}")
-                return
+                return None
+            if self.live is not None:
+                self.live.eye_lights = self.eye_lights
+        return self.eye_lights
+
+    def eye_request(self, what):
+        """Eyes on/off, blinking on/off, brighter, dimmer (web page and terminal)."""
+        if self.ensure_eyes() is None:
+            return
         el = self.eye_lights
         if what == "eyes":
             el.toggle()
@@ -603,8 +626,90 @@ class Skills(RLWalk):
             el.step(1 if what == "eyes_up" else -1)
         print(f"Eyes {'on' if el.on else 'off'}" + (f", brightness {el.level}%" if el.on and el.dimmable else "")
               + (", blinking" if el.on and el.blink else ""))
+
+    def ear_request(self, what):
+        """Ear movements on/off, or one wiggle."""
+        if not self.duck_config.antennas and not SIM:
+            try:  # the ears aren't on in duck_config.json: take them now
+                from mini_bdx_runtime.antennas import Antennas
+
+                self.antennas = Antennas()
+                self.duck_config.antennas = True
+            except Exception as e:  # noqa: BLE001
+                print(f"Ears: {e}")
+                return
+        if what == "ears":
+            self.ears.toggle()
+            print(f"Ears {'on' if self.ears.on else 'off'}")
+        else:
+            self.ears.wiggle()
+
+    def ear_step(self, left_trigger, right_trigger):
+        """The ears' own movements, else the pad's triggers."""
+        pos = self.ears.step()
+        if self.duck_config.antennas:
+            left, right = (right_trigger, left_trigger) if pos is None else pos
+            self.antennas.set_position_left(left)
+            self.antennas.set_position_right(right)
+
+    def camera_request(self, what):
+        """Camera requests from the page. True if it switched skill."""
+        cam = self.camera
+        if cam is None:
+            return False
+        if what == "photo":
+            eyes = self.ensure_eyes()
+            if eyes is not None:
+                eyes.flash()
+            cam.send("photo")
+        elif what in ("record_on", "record_off"):
+            cam.send("record", on=what == "record_on")
+        elif what == "follow_off":
+            cam.send("follow", on=False)
+        elif what == "follow_on" and not self.estopped:
+            self.head.gesture = None
+            cam.send("follow", on=True)
+            if self.skill == "lookat":  # it aims the head itself
+                self.switch_skill("posture")
+                return True
+        return False
+
+    def walk_request(self):
+        """The iPad's drive pad was pressed: get into the walk. True if it switched."""
+        if self.skill == "lookat":
+            self.switch_skill("walk")
+            return True
+        if self.skill == "posture":
+            if self.height < -WALK_HEIGHT:
+                if not self.walk_when_up:
+                    print("Walk: standing up first")
+                self.height_target = 0.0
+                self.walk_when_up = True
+                return False
+            self.switch_skill("walk")
+            return True
+        if self.skill != "walk":
+            print(f"Can't walk now: busy with {self.skill}")
+        return False
+
+    def head_step(self, commands, dt):
+        """Add the page's head aim (or the face being followed) to the 4 head commands."""
         if self.live is not None:
-            self.live.eye_lights = el
+            aim = self.live.take_head()
+            if aim is not None:
+                self.head.aim(aim)
+                if self.camera is not None and self.camera.follow:
+                    self.camera.send("follow", on=False)
+                    self.camera.follow = False
+        if self.camera is not None and self.camera.follow:
+            self.head.follow(self.camera.face, self.camera.face_n)
+        head = self.head.step(dt)
+        if self.skill in ("walk", "posture", "oneleg"):
+            commands[3:7] = np.clip(commands[3:7] + head, HEAD_LOW, HEAD_HIGH)
+        if SIM and self.camera is not None and self.camera.running():
+            self.sim_head = getattr(self, "sim_head", 0) + 1
+            if self.sim_head % 5 == 0:  # the pretend camera looks where the head points
+                self.camera.send("head", v=[float(head[2]), float(head[1])])
 
     def handle_request(self):
         """Keyboard and web page actions (no Xbox button for these). True if it switched."""
@@ -635,7 +740,15 @@ class Skills(RLWalk):
         if req in ("eyes", "eyes_up", "eyes_down", "eyes_blink"):
             self.eye_request(req)
             return False
-        if self.limp_since is not None and req in ("stand", "crouch", "sit", "switch"):
+        if req in ("ears", "ears_wiggle"):
+            self.ear_request(req)
+            return False
+        if req in ("nod", "shake"):
+            self.head.play(req)
+            return False
+        if req in ("photo", "record_on", "record_off", "follow_on", "follow_off"):
+            return self.camera_request(req)
+        if self.limp_since is not None and req in ("stand", "crouch", "sit", "switch", "walk"):
             if self.limp_waiting:
                 print(f"Can't {req} while limp: stand it up and press A or space first")
             else:
@@ -643,6 +756,8 @@ class Skills(RLWalk):
             return False
         if req in ("stand", "crouch", "sit"):
             return self.pose_request(req)
+        if req == "walk":
+            return self.walk_request()
         if req == "pause":
             self.paused = True
             print("PAUSE")
@@ -738,6 +853,9 @@ class Skills(RLWalk):
                         print("Sit")
                         self.switch_skill("sit")
                         continue
+                    if self.walk_when_up and self.height > -WALK_HEIGHT:
+                        self.switch_skill("walk")
+                        continue
 
                 gestures = self.skill == "posture" and "express" in self.policies
                 if gestures and (b.Y.triggered or b.B.triggered or b.X.triggered):
@@ -774,9 +892,7 @@ class Skills(RLWalk):
                     self.projector.switch()
                 if b.B.triggered and self.duck_config.speaker and not gestures:
                     self.sounds.play_random_sound()
-                if self.duck_config.antennas:
-                    self.antennas.set_position_left(right_trigger)
-                    self.antennas.set_position_right(left_trigger)
+                self.ear_step(left_trigger, right_trigger)
                 if b.A.triggered:
                     self.paused = not self.paused
                     print("PAUSE" if self.paused else "UNPAUSE")
@@ -796,6 +912,7 @@ class Skills(RLWalk):
                     self.web_driving = web is not None
                 if web is not None and self.skill == "walk":
                     commands[0:3] = web
+                self.head_step(commands, dt)
                 if self.skill == "posture":
                     commands[0:3] = [self.height, 0.0, 0.0]
                 elif self.skill in ("sit", "getup", "rollover", "safefall"):
@@ -876,6 +993,8 @@ class Skills(RLWalk):
                     print("Policy control budget exceeded by", round(took - dt, 3))
                 time.sleep(max(0, dt - took))
         except KeyboardInterrupt:
+            if self.camera is not None:
+                self.camera.close()
             if self.duck_config.antennas:
                 self.antennas.stop()
             if self.duck_config.eyes:
@@ -947,6 +1066,9 @@ def main():
     p.add_argument("--save_obs", action="store_true")
     p.add_argument("--web", type=int, default=8001,
                    help="port of the live web page (current skill + 3D duck); 0 turns it off")
+    p.add_argument("--camera_port", type=int, default=8002, help="port of the camera feed for the iPad page")
+    p.add_argument("--camera_rotate", type=int, default=90, choices=(0, 90, 180, 270),
+                   help="turn the camera picture clockwise, degrees")
     p.add_argument("--keyboard", action="store_true",
                    help="drive from this terminal even if an Xbox pad is connected")
     a = p.parse_args()
@@ -987,6 +1109,8 @@ def main():
         duck.live.on_estop = duck.emergency_stop
         duck.live.disabled = duck.disabled()
         duck.live.sim = a.sim
+        duck.camera = duck.live.camera = CameraLink(a.sim, a.camera_port, a.camera_rotate)
+        duck.live.ears, duck.live.head = duck.ears, duck.head
         duck.live.start()
     if a.sim:
         print("Simulated duck: nothing here moves a real servo. Page: "

@@ -14,6 +14,10 @@ sends the keys 10 times a second. If nothing arrives for DRIVE_TIMEOUT
 EMERGENCY STOP (red button, or Esc, always on): torque off on every servo,
 the duck goes limp and skills.py stays paused until it is restarted.
 
+/ipad is a touch remote for an iPad mini: hold-to-move buttons, stand / crouch,
+eyes, ears, head aiming, and the camera (feed, photo, video, face follow; see
+camera_link.py). It can drive straight away, with the same timeout and stop.
+
 Cost to the control loop: publish() copies a few small arrays and stores them;
 the JSON is built in the web server's own thread, only when the page asks.
 
@@ -29,6 +33,7 @@ import json
 import math
 import os
 import random
+import re
 import sys
 import threading
 import time
@@ -42,8 +47,12 @@ DRIVE_TIMEOUT = 0.4  # s without a /api/drive message before the page's walk com
 # Same ranges as the Xbox pad and the terminal keys: forward, sideways, turn.
 DRIVE_RANGE = ((-0.15, 0.15), (-0.2, 0.2), (-1.0, 1.0))
 REQUESTS = ("pause", "switch", "getup", "stand", "crouch", "sit", "eyes", "eyes_up", "eyes_down",
-            "eyes_blink", "sim_front", "sim_back", "sim_up")
+            "eyes_blink", "sim_front", "sim_back", "sim_up",
+            "walk", "nod", "shake", "ears", "ears_wiggle",
+            "photo", "record_on", "record_off", "follow_on", "follow_off")
 TILT_STEPS = 250  # control steps of roll/pitch kept for the average (5 s at 50 Hz)
+PICTURE = re.compile(r"duck_\w+\.(jpg|png|mp4)")
+PICTURE_TYPES = {"jpg": "image/jpeg", "png": "image/png", "mp4": "video/mp4"}
 ESTOP_BACKUP = 0.3  # s: if the control loop hasn't cut torque by then, the web thread does
 
 # What each skill does, for the page.
@@ -105,6 +114,10 @@ class LiveView:
         self.drive_at = 0.0
         self.driving = False  # the page's command is in use
         self.requests = collections.deque(maxlen=5)
+        self.head_cmd = None  # (yaw, pitch, roll) in -1..1 from the iPad page, until taken
+        self.camera = None  # skills.py's CameraLink
+        self.ears = None  # skills.py's EarMoves
+        self.head = None  # skills.py's HeadControl
         self.disabled = []  # loaded skills turned off on the page
         self.sim = False  # skills.py --sim: no real duck
         self.eyes = None  # {"on", "level", "dimmable", "blink", "blinks"} once the eyes have been used
@@ -142,6 +155,40 @@ class LiveView:
         if not fresh:
             return None
         return [x * abs(r[1] if x >= 0 else r[0]) for x, r in zip(self.drive_cmd, DRIVE_RANGE)]
+
+    def set_head(self, v):
+        yaw, pitch, roll = (max(-1.0, min(1.0, float(x))) for x in v)
+        self.head_cmd = (yaw, pitch, roll)
+
+    def take_head(self):
+        """The page's newest head aim, once, or None."""
+        v, self.head_cmd = self.head_cmd, None
+        return v
+
+    # ------------------------------------------------------------ photos and videos
+    def pictures(self, count=12):
+        """The newest photos and videos the camera saved."""
+        if self.camera is None:
+            return []
+        try:
+            names = [n for n in os.listdir(self.camera.dir) if PICTURE.fullmatch(n)]
+        except OSError:
+            return []
+        out = []
+        for n in sorted(names, reverse=True)[:count]:
+            stem = n.rsplit(".", 1)[0]
+            thumb = next((f"{stem}.{e}" for e in ("jpg", "png")
+                          if os.path.exists(os.path.join(self.camera.dir, ".thumbs", f"{stem}.{e}"))), None)
+            out.append({"name": n, "thumb": thumb, "video": n.endswith(".mp4")})
+        return out
+
+    def picture_path(self, url):
+        """The file for /pictures/<name> or /pictures/thumbs/<name>, or None."""
+        parts = url.split("?")[0].split("/")[2:]
+        if self.camera is None or not PICTURE.fullmatch(parts[-1]) or parts[:-1] not in ([], ["thumbs"]):
+            return None
+        path = os.path.join(self.camera.dir, *([".thumbs"] if len(parts) == 2 else []), parts[-1])
+        return path if os.path.isfile(path) else None
 
     def take_request(self):
         """"pause", "switch" (walk <-> posture) or "getup" from the page, or None."""
@@ -181,6 +228,9 @@ class LiveView:
                "uptime": time.time() - self.started, "overruns": self.overruns,
                "driving": self.driving, "estop": self.estop_requested, "estop_done": self.estop_done,
                "eyes": self.eye_lights.state() if self.eye_lights is not None else self.eyes, "disabled": list(self.disabled), "sim": self.sim,
+               "camera": self.camera.state() if self.camera is not None else None,
+               "ears": self.ears.state() if self.ears is not None else None,
+               "head": self.head.state() if self.head is not None else None,
                "events": [{"seq": s, "t": t, "text": x} for s, t, x in list(self.events)]}
         tilt = list(self.tilt)
         if len(tilt) > 10:
@@ -216,16 +266,63 @@ class LiveView:
             def log_message(self, *a):
                 pass
 
+            def send_json(self, data):
+                body = json.dumps(data).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def send_picture(self, path):
+                """A photo or video. Safari only plays video from a server that sends ranges."""
+                size = os.path.getsize(path)
+                start, end = 0, size - 1
+                m = re.fullmatch(r"bytes=(\d*)-(\d*)", self.headers.get("Range") or "")
+                if m and (m[1] or m[2]):
+                    if m[1]:
+                        start, end = int(m[1]), min(int(m[2] or end), end)
+                    else:
+                        start = max(0, size - int(m[2]))
+                    if start > end:
+                        self.send_response(416)
+                        self.send_header("Content-Range", f"bytes */{size}")
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                        return
+                else:
+                    m = None
+                self.send_response(206 if m else 200)
+                self.send_header("Content-Type", PICTURE_TYPES[path.rsplit(".", 1)[1]])
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Content-Length", str(end - start + 1))
+                if m:
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+                self.end_headers()
+                try:
+                    with open(path, "rb") as f:
+                        f.seek(start)
+                        left = end - start + 1
+                        while left > 0:
+                            block = f.read(min(65536, left))
+                            if not block:
+                                break
+                            self.wfile.write(block)
+                            left -= len(block)
+                except OSError:  # the player closed the connection: it does that a lot
+                    self.close_connection = True
+
             def do_GET(self):
                 if self.path.startswith("/api/state"):
-                    body = json.dumps(view.snapshot()).encode()
-                    self.send_response(200)
-                    self.send_header("Content-Type", "application/json")
-                    self.send_header("Cache-Control", "no-store")
-                    self.send_header("Content-Length", str(len(body)))
-                    self.end_headers()
-                    self.wfile.write(body)
-                    return
+                    return self.send_json(view.snapshot())
+                if self.path.startswith("/api/pictures"):
+                    return self.send_json(view.pictures())
+                if self.path.startswith("/pictures/"):
+                    path = view.picture_path(self.path)
+                    return self.send_picture(path) if path else self.send_error(404)
+                if self.path.rstrip("/") == "/ipad":
+                    self.path = "/ipad.html"
                 return super().do_GET()
 
             def do_POST(self):
@@ -234,6 +331,10 @@ class LiveView:
                     req = json.loads(self.rfile.read(n) or b"{}")
                     if self.path.startswith("/api/drive"):
                         view.set_drive(req["v"])
+                    elif self.path.startswith("/api/head"):
+                        view.set_head(req["v"])
+                    elif self.path.startswith("/api/camera") and view.camera is not None:
+                        view.camera.start()  # here, not in the control loop: starting it takes a moment
                     elif self.path.startswith("/api/estop"):
                         view.request_estop()
                     elif self.path.startswith("/api/skill") and req.get("skill") in view.skills:
@@ -254,7 +355,7 @@ class LiveView:
         srv = ThreadingHTTPServer(("0.0.0.0", self.port), Handler)
         srv.daemon_threads = True
         threading.Thread(target=srv.serve_forever, daemon=True, name="live-view").start()
-        print(f"Live page: http://{os.uname().nodename}.local:{self.port}  (or this Pi's IP)")
+        print(f"Live page: http://{os.uname().nodename}.local:{self.port}  (or this Pi's IP). iPad remote: add /ipad")
         return srv
 
 

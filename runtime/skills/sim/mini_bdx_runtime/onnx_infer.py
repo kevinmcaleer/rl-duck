@@ -51,7 +51,7 @@ class OnnxInfer:
                 a[R_ROLL] += cmd[1] * 0.8
             if s == "lookat":
                 a[7] = cmd[1] * 0.6  # head yaw (x1.5 scale for the head)
-                a[6] = -cmd[2] * 0.4
+                a[6] = cmd[2] * 0.4
             if s == "oneleg" and cmd[1]:
                 k = L_KNEE if cmd[1] > 0 else R_KNEE
                 a[k] += 0.8 / 0.5

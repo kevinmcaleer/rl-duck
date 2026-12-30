@@ -157,6 +157,48 @@ microseconds; the JSON is built in the web server's thread when the page asks).
 The model and three.js are served from `../calibrate/web`, so keep both
 folders of the repo together.
 
+## iPad remote
+
+`http://bdx01.local:8001/ipad` (or the Pi's IP) is a touch remote laid out for
+an iPad mini, either way up. In Safari, Share > Add to Home Screen opens it
+full screen. It works alongside the page above, on the same server.
+
+| Control | Does |
+|---|---|
+| Drive pad | hold to walk, turn or step sideways; let go and it stops (same 0.4 s timeout). From stand or crouch it stands up and goes into the walk by itself |
+| Stand / Crouch | the posture skill, as above |
+| Pause / Go, Get up | as above (Go also carries on after a limp fall) |
+| Eyes, `-` `+`, Blink | eye LEDs, brightness, blinking. Tapping an eye on the 3D duck switches blinking |
+| Ears, Wiggle | little ear flicks now and then, or one wiggle. Tapping an ear on the 3D duck switches them |
+| Head pad, Tilt | aims the head and keeps it there, up to 0.5 rad left/right, 0.6 up/down, 0.4 tilt; Centre goes back |
+| Nod, Shake | what they say (while walking or standing) |
+| Camera | live feed; the arrows make it bigger. Photo flashes the eyes. Record makes an .mp4, 10 minutes at most |
+| Follow face | turns the head to keep a face in the middle of the picture. Touching the head pad takes over |
+| STOP | emergency stop: torque off, restart `skills.py` to go on |
+
+Follow face moves the head only: it doesn't turn or walk after you.
+
+**Setting up the camera**, once, on the Pi:
+
+```
+sudo apt install -y python3-picamera2 python3-opencv opencv-data ffmpeg
+```
+
+The camera runs in its own low-priority process (`../camera/camera_server.py`,
+system Python), started when the page first wants it, and the camera closes a
+few seconds after the last viewer leaves. The feed is on port 8002
+(`--camera_port`). Photos and videos go to `~/pictures`, so they're in the
+pictures share too. The picture is turned 90 degrees clockwise, as
+`duck_snap.py` does; `--camera_rotate 0` leaves it. If something is missing the
+page says what, under the camera.
+
+Anyone on your Wi-Fi can open these pages, and so drive the duck and see its
+camera. Don't forward the ports to the internet.
+
+With `--sim` the camera is a made-up room with somebody walking about, so
+Follow face can be tried too (no video files are made). Head directions and
+following are checked by `python3 -m unittest test_head_ears`.
+
 ## No Xbox pad: drive it from the terminal
 
 If no gamepad is connected, `skills.py` says so and takes keys from the
