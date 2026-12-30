@@ -103,6 +103,7 @@ class LiveView:
         self.drive_at = 0.0
         self.driving = False  # the page's command is in use
         self.requests = collections.deque(maxlen=5)
+        self.disabled = []  # loaded skills turned off on the page
         self.eyes = None  # {"on", "level", "dimmable"} once the eyes have been used
         self.estop_requested = False
         self.estop_done = False
@@ -175,7 +176,7 @@ class LiveView:
         out = {"joint_names": self.joint_names, "skills": self.skills, "info": SKILL_INFO,
                "uptime": time.time() - self.started, "overruns": self.overruns,
                "driving": self.driving, "estop": self.estop_requested, "estop_done": self.estop_done,
-               "eyes": self.eyes,
+               "eyes": self.eyes, "disabled": list(self.disabled),
                "events": [{"seq": s, "t": t, "text": x} for s, t, x in list(self.events)]}
         tilt = list(self.tilt)
         if len(tilt) > 10:
@@ -231,6 +232,8 @@ class LiveView:
                         view.set_drive(req["v"])
                     elif self.path.startswith("/api/estop"):
                         view.request_estop()
+                    elif self.path.startswith("/api/skill") and req.get("skill") in view.skills:
+                        view.requests.append(("enable" if req.get("on") else "disable", req["skill"]))
                     elif self.path.startswith("/api/request") and req.get("what") in REQUESTS:
                         view.requests.append(req["what"])
                     else:
@@ -291,6 +294,10 @@ def _demo(port):
             if r is None:
                 break
             print(f"(demo) page asked: {r}")
+            if isinstance(r, tuple):
+                if r[1] != "walk":
+                    lv.disabled = [k for k in lv.disabled if k != r[1]] + ([r[1]] if r[0] == "disable" else [])
+                continue
             if r.startswith("eyes"):
                 e = lv.eyes or {"on": False, "level": 35, "dimmable": True}
                 if r == "eyes":

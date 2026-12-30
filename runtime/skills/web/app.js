@@ -207,8 +207,13 @@ function render() {
   if (skill === "posture" && s.extra?.height != null) bits.push(`height ${s.extra.height >= 0 ? "+" : ""}${s.extra.height.toFixed(2)}`);
   $("state").textContent = bits.join(" · ");
 
-  $("chips").innerHTML = s.skills.map((k) =>
-    `<span class="chip${k === skill ? " on" : ""}" style="${k === skill ? `background:${COLORS[k] || "#ffb347"}` : ""}">${esc(NAMES[k] || k)}</span>`).join("");
+  const off = new Set(s.disabled || []);
+  const chips = s.skills.map((k) => {
+    const cls = ["chip", k === skill ? "on" : "", off.has(k) ? "off" : "", k === "walk" ? "fixed" : ""].join(" ");
+    const tip = k === "walk" ? "Walk is always on" : off.has(k) ? "Off: click to turn on" : k === skill ? "Running: click to turn off (it stops safely)" : "On: click to turn off";
+    return `<button class="${cls}" data-skill="${esc(k)}" title="${tip}" style="${k === skill && !off.has(k) ? `background:${COLORS[k] || "#ffb347"}` : ""}">${esc(NAMES[k] || k)}</button>`;
+  }).join("");
+  if (chips !== $("chips").dataset.html) { $("chips").innerHTML = chips; $("chips").dataset.html = chips; }
 
   const spec = CMDS[skill];
   if (!spec || !s.commands) $("cmds").innerHTML = `<tr><td class="dim">${skill ? "This skill takes no commands" : "—"}</td></tr>`;
@@ -317,19 +322,30 @@ $("bpause").addEventListener("click", () => post("api/request", { what: "pause" 
 $("bswitch").addEventListener("click", () => post("api/request", { what: "switch" }));
 $("bgetup").addEventListener("click", () => post("api/request", { what: "getup" }));
 document.querySelectorAll("button[data-req]").forEach((b) => b.addEventListener("click", () => post("api/request", { what: b.dataset.req })));
+// Skill chips turn skills on and off.
+$("chips").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-skill]");
+  if (!b || b.dataset.skill === "walk" || !state) return;
+  const on = (state.disabled || []).includes(b.dataset.skill);
+  post("api/skill", { skill: b.dataset.skill, on });
+  setTimeout(() => b.blur(), 0);
+});
+const enabled = (k) => state.skills.includes(k) && !(state.disabled || []).includes(k);
 // Stand / crouch / sit need their policies loaded: grey the button out and say which flag.
 const FLAG = { posture: "--posture ~/policies/posture_m2.onnx", sit: "--sit ~/policies/sit_m3.onnx", getup: "--getup ~/policies/getup_m4b.onnx" };
 function renderPoseButtons() {
   if (!state?.skills) return;
   const missing = new Set();
   document.querySelectorAll("button[data-req]").forEach((b) => {
-    const need = b.dataset.need.split(",").filter((k) => !state.skills.includes(k));
+    const need = b.dataset.need.split(",").filter((k) => !enabled(k));
     need.forEach((k) => missing.add(k));
     b.disabled = need.length > 0;
-    b.title = need.length ? `Not loaded: start skills.py with ${need.map((k) => FLAG[k]).join(" ")}` : "";
+    b.title = need.length ? need.map((k) => state.skills.includes(k) ? `${k} is turned off (click it under Skills loaded)` : `Not loaded: start skills.py with ${FLAG[k]}`).join("; ") : "";
   });
-  $("bgetup").disabled = !state.skills.includes("getup");
-  $("posenote").textContent = missing.size ? `Not loaded: add ${[...missing].map((k) => FLAG[k]).join(" ")} to the skills.py command.` : "";
+  $("bgetup").disabled = !enabled("getup");
+  const notLoaded = [...missing].filter((k) => !state.skills.includes(k)), turnedOff = [...missing].filter((k) => state.skills.includes(k));
+  $("posenote").textContent = [notLoaded.length ? `Not loaded: add ${notLoaded.map((k) => FLAG[k]).join(" ")} to the skills.py command.` : "",
+    turnedOff.length ? `Turned off: ${turnedOff.join(", ")}.` : ""].filter(Boolean).join(" ");
 }
 document.querySelectorAll("kbd[data-k]").forEach((el) => {
   el.addEventListener("pointerdown", (e) => { e.preventDefault(); held.add(el.dataset.k); showKeys(); });
