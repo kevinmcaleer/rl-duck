@@ -86,10 +86,15 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-RUNTIME = os.environ.get("DUCK_RUNTIME", os.path.expanduser("~/Open_Duck_Mini_Runtime"))
-SCRIPTS = os.path.join(RUNTIME, "scripts")
-sys.path.insert(0, SCRIPTS)
-os.chdir(SCRIPTS)  # the walk script loads its files relative to scripts/
+SIM = "--sim" in sys.argv  # no duck: the stand-in runtime in sim/ (see --sim)
+if SIM:
+    os.environ["DUCK_SIM"] = "1"
+    sys.path.insert(0, os.path.join(HERE, "sim"))
+else:
+    RUNTIME = os.environ.get("DUCK_RUNTIME", os.path.expanduser("~/Open_Duck_Mini_Runtime"))
+    SCRIPTS = os.path.join(RUNTIME, "scripts")
+    sys.path.insert(0, SCRIPTS)
+    os.chdir(SCRIPTS)  # the walk script loads its files relative to scripts/
 
 from mini_bdx_runtime.onnx_infer import OnnxInfer  # noqa: E402
 from mini_bdx_runtime.rl_utils import make_action_dict  # noqa: E402
@@ -618,6 +623,10 @@ class Skills(RLWalk):
                 print(f"Can't switch walk/posture from {self.skill}" if "posture" in self.policies
                       else "No posture policy: start with --posture")
                 return False
+        if req in ("sim_front", "sim_back", "sim_up") and hasattr(self, "sim_tilt"):
+            self.sim_tilt = {"sim_front": "front", "sim_back": "back", "sim_up": "upright"}[req]
+            print(f"(sim) duck is now {'lying on its ' + self.sim_tilt if req != 'sim_up' else 'stood up'}")
+            return False
         if isinstance(req, tuple) and req[0] in ("enable", "disable"):
             return self.set_skill_enabled(req[1], req[0] == "enable")
         if req in ("eyes", "eyes_up", "eyes_down"):
@@ -656,7 +665,7 @@ class Skills(RLWalk):
         try:
             print("Starting. RB: walk / posture. LB in posture: sit; LB again: get up.")
             remap = os.environ.get("DUCK_IMU_REMAP")
-            if "getup" in self.policies and remap is None:
+            if "getup" in self.policies and remap is None and not SIM:
                 print("WARNING: DUCK_IMU_REMAP is not set, so the IMU uses its default axes.")
                 print(f"  On this duck that swaps front/back and left/right. Run: export DUCK_IMU_REMAP=\"{EXPECTED_IMU_REMAP}\"")
             start_t = time.time()
@@ -906,7 +915,10 @@ def make_skills(a):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--walk", required=True, help="walk ONNX")
+    p.add_argument("--walk", required=not SIM, help="walk ONNX")
+    p.add_argument("--sim", action="store_true",
+                   help="no duck: pretend servos, IMU and policies (every skill), to work on the web page "
+                        "on any computer. Only needs numpy")
     p.add_argument("--posture", default=None, help="posture ONNX (crouch / stand tall)")
     p.add_argument("--sit", default=None, help="sit ONNX")
     p.add_argument("--getup", default=None, help="get-up ONNX (also turns on auto get-up)")
@@ -935,11 +947,20 @@ def main():
     p.add_argument("--keyboard", action="store_true",
                    help="drive from this terminal even if an Xbox pad is connected")
     a = p.parse_args()
+    if a.sim:
+        # Every skill, with made-up motions unless a file is given (its name picks the motion).
+        for k in ("walk", "posture", "sit", "getup", "rollover", "safefall", "express", "lookat", "oneleg", "jump"):
+            if not getattr(a, k):
+                setattr(a, k, f"sim:{k}")
+        a.cutoff_frequency = None
     if a.fall == "safefall" and not a.safefall:
         p.error("--fall safefall needs --safefall <onnx>")
     if a.safefall and a.fall != "safefall":
         print(f"Note: --safefall is loaded but --fall is {a.fall}; add --fall safefall to use it")
-    if a.keyboard or not have_joystick():
+    if a.sim:
+        if sys.stdin.isatty():  # terminal keys work too; with no terminal, only the page
+            v2_rl_walk_mujoco.XBoxController = KeyboardController
+    elif a.keyboard or not have_joystick():
         if not a.keyboard:
             print("No Xbox pad found: using keyboard control in this terminal")
         # RLWalk makes its controller from this name when it starts.
@@ -962,7 +983,11 @@ def main():
         # ESTOP_BACKUP s (stuck on the bus, say), the web thread cuts torque itself.
         duck.live.on_estop = duck.emergency_stop
         duck.live.disabled = duck.disabled()
+        duck.live.sim = a.sim
         duck.live.start()
+    if a.sim:
+        print("Simulated duck: nothing here moves a real servo. Page: "
+              f"http://localhost:{a.web}" if a.web else "Simulated duck (--web 0: no page)")
     if a.walk_ref:
         # The gait phase period comes from the reference file the walk imitated.
         from mini_bdx_runtime.poly_reference_motion import PolyReferenceMotion
