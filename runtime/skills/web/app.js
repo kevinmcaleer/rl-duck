@@ -99,8 +99,85 @@ function buildDuck(model, geoms, makeMaterial) {
     }
   });
   scene.add(root);
-  return { root, body, baseQ, joints, meshes };
+  const parts = {};
+  model.bodies.forEach((b, i) => (parts[b.name] = content[i]));
+  return { root, body, baseQ, joints, meshes, parts };
 }
+
+// ---------------------------------------------------------------- eyes
+// The model (from the MuJoCo scene) has no eyes, so they're drawn here. Where they
+// sit comes from the duck's own STL files (left_eye.stl, right_eye.stl) moved into
+// the head's frame: 4 cm either side of the middle, on the face, looking along -z.
+const EYES = [
+  { side: "left", pos: [0.0103, 0.04, -0.0611], r: 0.0175 },
+  { side: "right", pos: [0.0103, -0.04, -0.0611], r: 0.0175 },
+];
+const EYE_ON = new THREE.Color(0xfff3c4), EYE_GLOW = new THREE.Color(0xffd36b);
+const eyeParts = []; // {lens, halo} per eye
+const eyeTargets = []; // invisible spheres a tap or click has to hit
+function addEyes(head) {
+  for (const e of EYES) {
+    const g = new THREE.Group();
+    g.position.fromArray(e.pos);
+    head.add(g);
+    const rim = new THREE.Mesh(new THREE.CylinderGeometry(e.r, e.r, 0.006, 32),
+      new THREE.MeshStandardMaterial({ color: 0x1b1d22, roughness: 0.4, metalness: 0.2 }));
+    rim.rotation.x = Math.PI / 2; // cylinder axis y -> z, the eye's facing axis
+    g.add(rim);
+    const lens = new THREE.Mesh(new THREE.CircleGeometry(e.r * 0.78, 32),
+      new THREE.MeshStandardMaterial({ color: 0x2a2c33, roughness: 0.25, emissive: 0x000000 }));
+    lens.position.z = -0.0032; // just in front of the rim
+    lens.rotation.x = Math.PI; // a circle faces +z; turn it to face out of the head
+    g.add(lens);
+    const halo = new THREE.Mesh(new THREE.CircleGeometry(e.r * 1.5, 32), new THREE.MeshBasicMaterial({
+      color: EYE_GLOW, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending,
+    }));
+    halo.position.z = -0.0036;
+    halo.rotation.x = Math.PI;
+    g.add(halo);
+    const target = new THREE.Mesh(new THREE.SphereGeometry(e.r * 1.35, 12, 8), new THREE.MeshBasicMaterial({ visible: false }));
+    g.add(target);
+    eyeTargets.push(target);
+    eyeParts.push({ lens, halo });
+  }
+}
+
+let seenBlinks = null, blinkUntil = 0;
+const BLINK_MS = 140;
+function updateEyes() {
+  const e = state && state.eyes;
+  if (e && typeof e.blinks === "number") {
+    if (seenBlinks !== null && e.blinks > seenBlinks) blinkUntil = performance.now() + BLINK_MS;
+    seenBlinks = e.blinks;
+  }
+  const lit = !!(e && e.on) && performance.now() > blinkUntil;
+  const k = lit ? (e.dimmable ? Math.max(0.15, e.level / 100) : 1) : 0;
+  for (const { lens, halo } of eyeParts) {
+    lens.material.emissive.copy(EYE_ON).multiplyScalar(k * 1.4);
+    lens.material.color.set(lit ? 0xfff8e0 : 0x2a2c33);
+    halo.material.opacity = 0.22 * k;
+  }
+}
+
+// A tap or click on an eye (not a drag to turn the view) switches blinking.
+const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
+function eyeAt(ev) {
+  const r = canvas.getBoundingClientRect();
+  ndc.set(((ev.clientX - r.left) / r.width) * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1);
+  ray.setFromCamera(ndc, camera);
+  return eyeTargets.length && ray.intersectObjects(eyeTargets, false).length > 0;
+}
+let downAt = null;
+canvas.addEventListener("pointerdown", (ev) => (downAt = { x: ev.clientX, y: ev.clientY, t: performance.now() }));
+canvas.addEventListener("pointerup", (ev) => {
+  const d = downAt;
+  downAt = null;
+  if (!d || Math.hypot(ev.clientX - d.x, ev.clientY - d.y) > 8 || performance.now() - d.t > 500) return;
+  if (eyeAt(ev)) post("api/request", { what: "eyes_blink" });
+});
+canvas.addEventListener("pointermove", (ev) => {
+  if (ev.pointerType === "mouse" && !ev.buttons) canvas.style.cursor = eyeAt(ev) ? "pointer" : "";
+});
 
 function setPose(duck, q) {
   for (const [n, j] of Object.entries(duck.joints)) j.rot.quaternion.setFromAxisAngle(j.axis, q[n] ?? 0);
@@ -142,6 +219,7 @@ async function init3d() {
     color: 0x6cb6ff, transparent: true, opacity: 0.22, depthWrite: false,
   }));
   ghost.meshes.forEach((m) => (m.renderOrder = 5));
+  if (real.parts.head_assembly) addEyes(real.parts.head_assembly);
   setPose(real, model.home);
   placeOnFloor(real, null, false);
   resize();
@@ -174,6 +252,7 @@ function loop() {
       m.material.emissive.set(foot > 0.5 ? 0x1f8a4f : 0x000000);
     }
   } else if (ghost) ghost.root.visible = false;
+  updateEyes();
   if (document.getElementById("spin").checked) {
     const a = 0.003;
     camera.position.sub(controls.target).applyAxisAngle(Z, a).add(controls.target);
@@ -359,6 +438,7 @@ $("estop").addEventListener("click", estop);
 $("beyes").addEventListener("click", () => post("api/request", { what: "eyes" }));
 $("beyeup").addEventListener("click", () => post("api/request", { what: "eyes_up" }));
 $("beyedown").addEventListener("click", () => post("api/request", { what: "eyes_down" }));
+$("beyeblink").addEventListener("click", () => post("api/request", { what: "eyes_blink" }));
 document.querySelectorAll("#eyecard button").forEach((el) => el.addEventListener("click", () => setTimeout(() => el.blur(), 0)));
 document.querySelectorAll("button[data-sim]").forEach((b) => b.addEventListener("click", () => {
   post("api/request", { what: b.dataset.sim });
@@ -367,6 +447,8 @@ document.querySelectorAll("button[data-sim]").forEach((b) => b.addEventListener(
 function renderEyes() {
   const e = state.eyes, el = $("eyelevel");
   el.textContent = !e ? "not used yet" : !e.on ? "off" : e.dimmable ? `on, ${e.level}%` : "on";
+  $("beyeblink").classList.toggle("active", !!e?.blink);
+  $("beyeblink").firstChild.textContent = e?.blink ? "Blinking " : "Blink ";
   el.classList.toggle("on", !!e?.on);
   $("beyeup").disabled = $("beyedown").disabled = !!e && !e.dimmable;
 }
@@ -376,6 +458,7 @@ window.addEventListener("keydown", (e) => {
   if (!e.repeat && (e.key === "+" || e.key === "=")) { post("api/request", { what: "eyes_up" }); return; }
   if (!e.repeat && (e.key === "-" || e.key === "_")) { post("api/request", { what: "eyes_down" }); return; }
   if (!e.repeat && e.key.toLowerCase() === "l") { post("api/request", { what: "eyes" }); return; }
+  if (!e.repeat && e.key.toLowerCase() === "b") { post("api/request", { what: "eyes_blink" }); return; }
   if (!driveOn || e.target.tagName === "INPUT" && e.target.type !== "checkbox" && e.target.type !== "range") return;
   const k = e.key.toLowerCase();
   shift = e.shiftKey;

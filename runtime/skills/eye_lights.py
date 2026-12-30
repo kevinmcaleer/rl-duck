@@ -6,6 +6,10 @@ which is timed by lgpio's own C thread: it costs the control loop nothing and
 doesn't touch the ear servos' hardware PWM on GPIO12/13. Without lgpio it
 tries gpiozero's PWMLED, and as a last resort plain on/off.
 
+Blinking ("the animation") works like the runtime's eyes.py: the eyes go
+dark for 0.1 s every 1 to 4 s, timed by a small thread that only sleeps and
+flips the pins, so it doesn't slow the control loop either.
+
 If the runtime's blinking eyes are on (expression_features.eyes in
 duck_config.json), skills.py stops them before taking the pins.
 
@@ -13,6 +17,8 @@ Try it on the Pi:  python eye_lights.py   (fades up and down, then off)
 """
 
 import os
+import random
+import threading
 import time
 
 LEFT_EYE_GPIO = 24
@@ -21,6 +27,9 @@ PWM_HZ = 500  # fast enough not to flicker on camera much
 # Brightness steps for + and -, in percent (the eye sees these as roughly even steps).
 LEVELS = [5, 10, 20, 35, 50, 70, 100]
 DEFAULT_LEVEL = 35
+# Same blink timing as the runtime's eyes.py.
+BLINK_SECONDS = 0.1
+BLINK_EVERY = (1.0, 4.0)
 
 
 class EyeLights:
@@ -30,6 +39,12 @@ class EyeLights:
         self.kind = None
         self._h = None
         self._leds = []
+        self.blink = False  # the blinking animation
+        self.blinks = 0  # counts blinks, so the web page can blink its model in step
+        self._closed = False
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread = None
         if os.environ.get("DUCK_SIM"):  # skills.py --sim: no GPIO, just remember the state
             self.kind = "sim"
             return
@@ -68,7 +83,11 @@ class EyeLights:
         return self.kind in ("lgpio", "gpiozero", "sim")
 
     def _apply(self):
-        duty = self.level if self.on else 0
+        with self._lock:
+            self._apply_locked()
+
+    def _apply_locked(self):
+        duty = self.level if self.on and not self._closed else 0
         if self.kind == "lgpio":
             for pin in (LEFT_EYE_GPIO, RIGHT_EYE_GPIO):
                 if duty >= 100:
@@ -91,6 +110,37 @@ class EyeLights:
         self.on = not self.on
         self._apply()
 
+    def toggle_blink(self):
+        """Blinking on/off. Turning it on also turns the eyes on."""
+        self.blink = not self.blink
+        if self.blink:
+            if not self.on:
+                self.on = True
+                self._apply()
+            if self._thread is None or not self._thread.is_alive():
+                self._stop.clear()
+                self._thread = threading.Thread(target=self._blinker, daemon=True)
+                self._thread.start()
+        else:
+            self._stop.set()
+
+    def _blinker(self):
+        try:
+            while not self._stop.wait(random.uniform(*BLINK_EVERY)):
+                if not self.on:
+                    continue
+                self._closed = True
+                self.blinks += 1
+                self._apply()
+                time.sleep(BLINK_SECONDS)
+                self._closed = False
+                self._apply()
+        except Exception as err:  # noqa: BLE001
+            print(f"Eyes: blinking stopped: {err}")
+            self.blink = False
+        finally:
+            self._closed = False
+
     def step(self, d):
         """d = +1 brighter, -1 dimmer. Turns the eyes on if they were off."""
         if not self.on:
@@ -101,10 +151,15 @@ class EyeLights:
         self._apply()
 
     def state(self):
-        return {"on": self.on, "level": self.level, "dimmable": self.dimmable}
+        return {"on": self.on, "level": self.level, "dimmable": self.dimmable,
+                "blink": self.blink, "blinks": self.blinks}
 
     def close(self):
         self.on = False
+        self.blink = False
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=1)
         try:
             self._apply()
             if self.kind == "lgpio":
@@ -123,6 +178,10 @@ if __name__ == "__main__":
     print("Eyes via", e.kind)
     try:
         e.toggle()
+        e.toggle_blink()
+        print("blinking for 3 s")
+        time.sleep(3)
+        e.toggle_blink()
         for d in [1] * 6 + [-1] * 6:
             e.step(d)
             print(f"brightness {e.level}%")
