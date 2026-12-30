@@ -73,3 +73,8 @@ kbd.down { background: var(--ok); color: #111; border-color: #2a8a55; }
 #joints tr.bad td { color: var(--bad); font-weight: 600; }
 #joints th { color: var(--dim); font-weight: 400; font-size: 11px; text-align: right; }
 #joints th:first-child { text-align: left; }
+button.estop { background: #c42020; border: 2px solid #ff6b6b; color: #fff; font-weight: 800; letter-spacing: .03em;
+  padding: 6px 16px; display: flex; flex-direction: column; align-items: center; line-height: 1.1; }
+button.estop:hover { background: #e02a2a; }
+button.estop small { font-weight: 400; font-size: 10px; opacity: .9; letter-spacing: 0; }
+#estopbanner { background: #8a1f1f; color: #fff; font-weight: 700; padding: 8px 14px; text-align: center; }

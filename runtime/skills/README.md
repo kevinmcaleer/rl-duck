@@ -35,6 +35,12 @@ Tick **Drive from this page**, then hold the keys:
 | `R` | walk <-> posture (Xbox RB) |
 | `G` | get up |
 
+The red **EMERGENCY STOP** button in the top right (or Esc, whether or not
+driving is ticked) turns torque off on every servo at once: the duck goes limp
+and falls, and `skills.py` stays paused until you restart it. The control loop
+cuts torque on its next step; if it hasn't within 0.3 s, the web server does it
+itself.
+
 The duck walks only while a key is held. The page sends the keys 10 times a
 second; if nothing arrives for 0.4 s (keys released, tab closed or hidden,
 Wi-Fi gone) the walk command goes back to 0. Leaving the tab or unticking the

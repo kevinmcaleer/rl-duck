@@ -11,6 +11,9 @@ W/S walk forward/back, A/D turn, Q/E step sideways while held, and the page
 sends the keys 10 times a second. If nothing arrives for DRIVE_TIMEOUT
 (released keys, closed tab, lost Wi-Fi) the walk command goes back to 0.
 
+EMERGENCY STOP (red button, or Esc, always on): torque off on every servo,
+the duck goes limp and skills.py stays paused until it is restarted.
+
 Cost to the control loop: publish() copies a few small arrays and stores them;
 the JSON is built in the web server's own thread, only when the page asks.
 
@@ -38,6 +41,7 @@ DRIVE_TIMEOUT = 0.4  # s without a /api/drive message before the page's walk com
 # Same ranges as the Xbox pad and the terminal keys: forward, sideways, turn.
 DRIVE_RANGE = ((-0.15, 0.15), (-0.2, 0.2), (-1.0, 1.0))
 REQUESTS = ("pause", "switch", "getup")
+ESTOP_BACKUP = 0.3  # s: if the control loop hasn't cut torque by then, the web thread does
 
 # What each skill does, for the page.
 SKILL_INFO = {
@@ -97,6 +101,21 @@ class LiveView:
         self.drive_at = 0.0
         self.driving = False  # the page's command is in use
         self.requests = collections.deque(maxlen=5)
+        self.estop_requested = False
+        self.estop_done = False
+        self.on_estop = None  # called from the web thread if the loop doesn't act in time
+
+    def request_estop(self):
+        """The page's emergency stop: the control loop cuts torque on its next step."""
+        if self.estop_requested:
+            return
+        self.estop_requested = True
+
+        def backup():
+            time.sleep(ESTOP_BACKUP)
+            if not self.estop_done and self.on_estop is not None:
+                self.on_estop()
+        threading.Thread(target=backup, daemon=True).start()
 
     # ------------------------------------------------------------ page controls
     def set_drive(self, v):
@@ -148,7 +167,7 @@ class LiveView:
         st = self.latest
         out = {"joint_names": self.joint_names, "skills": self.skills, "info": SKILL_INFO,
                "uptime": time.time() - self.started, "overruns": self.overruns,
-               "driving": self.driving,
+               "driving": self.driving, "estop": self.estop_requested, "estop_done": self.estop_done,
                "events": [{"seq": s, "t": t, "text": x} for s, t, x in list(self.events)]}
         steps = list(self.steps)
         out["loop_hz"] = (len(steps) - 1) / (steps[-1] - steps[0]) if len(steps) > 10 and steps[-1] > steps[0] else None
@@ -196,6 +215,8 @@ class LiveView:
                     req = json.loads(self.rfile.read(n) or b"{}")
                     if self.path.startswith("/api/drive"):
                         view.set_drive(req["v"])
+                    elif self.path.startswith("/api/estop"):
+                        view.request_estop()
                     elif self.path.startswith("/api/request") and req.get("what") in REQUESTS:
                         view.requests.append(req["what"])
                     else:
@@ -227,6 +248,11 @@ def _demo(port):
             ("safefall", 2), ("getup", 4)]
     lv = LiveView(names, ["walk", "posture", "sit", "getup", "safefall", "express", "lookat"], port)
     lv.capture_stdout()
+
+    def demo_estop():
+        lv.estop_done = True
+        print("EMERGENCY STOP: torque off on all servos. Restart skills.py to go again.")
+    lv.on_estop = demo_estop
     lv.start()
     t0 = time.time()
     total = sum(d for _, d in plan)
@@ -252,6 +278,12 @@ def _demo(port):
                 break
             print(f"(demo) page asked: {r}")
         web = lv.drive()
+        if lv.estop_requested:
+            if not lv.estop_done:
+                demo_estop()
+            lv.publish(skill, True, since)
+            time.sleep(0.1)
+            continue
         if skill == "walk":
             s = math.sin(w * 1.6 * t)
             q[2] += 0.35 * s; q[3] += 0.4 * max(0, s); q[4] -= 0.2 * s

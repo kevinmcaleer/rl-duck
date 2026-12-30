@@ -180,6 +180,7 @@ class Skills(RLWalk):
         self.jump_started = 0.0
         self.live = None  # LiveView when the web page is on (--web)
         self.web_driving = False
+        self.estopped = False
 
     def set_look_target(self, yaw, pitch):
         """Where to look, -1..1 each: yaw left (+) / right, pitch up (+) / down.
@@ -303,6 +304,19 @@ class Skills(RLWalk):
                 return True
         return False
 
+    def emergency_stop(self):
+        """Torque off on every servo (the duck goes limp) and stay paused until restarted."""
+        if not self.estopped:
+            self.estopped = True
+            self.paused = True
+            try:
+                self.hwi.turn_off()
+            except Exception as e:  # noqa: BLE001
+                print(f"Emergency stop: torque off failed: {e}")
+            print("EMERGENCY STOP: torque off on all servos. Restart skills.py to go again.")
+        if self.live is not None:
+            self.live.estop_done = True
+
     def publish(self, obs=None):
         """Hand the live web page what this step did (no extra servo reads)."""
         if self.live is None:
@@ -325,6 +339,9 @@ class Skills(RLWalk):
         req = take() if take else None
         if req is None and self.live is not None:
             req = self.live.take_request()
+            if req == "pause" and self.estopped:
+                print("Emergency stop is on: restart skills.py to go again")
+                return False
             if req == "pause":  # the page's button toggles
                 self.paused = not self.paused
                 print("PAUSE (web page)" if self.paused else "UNPAUSE (web page)")
@@ -367,6 +384,8 @@ class Skills(RLWalk):
             start_t = time.time()
             while True:
                 t = time.time()
+                if self.live is not None and self.live.estop_requested and not self.estopped:
+                    self.emergency_stop()
                 self.last_commands, self.buttons, left_trigger, right_trigger = (
                     self.xbox_controller.get_last_command()
                 )
@@ -440,6 +459,8 @@ class Skills(RLWalk):
                     self.paused = not self.paused
                     print("PAUSE" if self.paused else "UNPAUSE")
 
+                if self.estopped:
+                    self.paused = True  # nothing un-pauses after an emergency stop
                 if self.paused:
                     self.publish()
                     time.sleep(0.1)
@@ -598,6 +619,9 @@ def main():
         names = [n for n in duck.hwi.joints if "antenna" not in n]
         duck.live = LiveView(names, list(duck.policies), a.web)
         duck.live.capture_stdout()
+        # If the control loop doesn't take the page's emergency stop within
+        # ESTOP_BACKUP s (stuck on the bus, say), the web thread cuts torque itself.
+        duck.live.on_estop = duck.emergency_stop
         duck.live.start()
     if a.walk_ref:
         # The gait phase period comes from the reference file the walk imitated.

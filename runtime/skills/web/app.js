@@ -201,7 +201,8 @@ function render() {
   if (skill === "express" && s.extra?.gesture) desc = `Gesture: ${s.extra.gesture.replace("_", " ")}`;
   $("skilldesc").textContent = desc;
   const bits = [];
-  if (s.paused) bits.push("paused (A to go on)");
+  if (s.estop) bits.push("EMERGENCY STOP: torque off");
+  else if (s.paused) bits.push("paused (A to go on)");
   if (s.in_skill != null) bits.push(`for ${dur(s.in_skill)}`);
   if (skill === "posture" && s.extra?.height != null) bits.push(`height ${s.extra.height >= 0 ? "+" : ""}${s.extra.height.toFixed(2)}`);
   $("state").textContent = bits.join(" · ");
@@ -242,6 +243,8 @@ function render() {
   if (atBottom) ev.scrollTop = ev.scrollHeight;
   if (s.events.length) lastSeq = s.events[s.events.length - 1].seq;
 
+  $("estopbanner").hidden = !s.estop;
+  if (s.estop && driveOn) setDrive(false);
   const c = $("conn");
   if (stale) { c.textContent = s.age == null ? "waiting for the control loop" : "no new data"; c.className = "pill warn"; }
   else { c.textContent = "live"; c.className = "pill ok"; }
@@ -295,7 +298,13 @@ document.querySelectorAll("kbd[data-k]").forEach((el) => {
   el.addEventListener("pointerdown", (e) => { e.preventDefault(); held.add(el.dataset.k); showKeys(); });
   for (const ev of ["pointerup", "pointerleave", "pointercancel"]) el.addEventListener(ev, () => { held.delete(el.dataset.k); showKeys(); });
 });
+function estop() {
+  setDrive(false);
+  post("api/estop", { why: "button" });
+}
+$("estop").addEventListener("click", estop);
 window.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") { estop(); e.preventDefault(); return; }
   if (!driveOn || e.target.tagName === "INPUT" && e.target.type !== "checkbox" && e.target.type !== "range") return;
   const k = e.key.toLowerCase();
   shift = e.shiftKey;
