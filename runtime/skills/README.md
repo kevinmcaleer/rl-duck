@@ -68,6 +68,16 @@ height to normal (0) or fully down (-1); from sitting they get up first (needs
 The buttons are greyed out, and the page says which flag to add, when their
 policy isn't loaded. The d-pad (or `+` `-`) still sets the height by hand.
 
+**Turning skills off and on.** Click a skill under "Skills loaded" to turn it
+off (crossed out) or back on. A skill that's off never starts, from a button,
+the pad or by itself: with get-up off, a fall leaves the duck limp until you
+stand it up and press A or space. Turning off the skill that's running stops
+it safely: a standing skill goes to posture (or walk), and get-up, roll-over,
+safe fall go limp and wait to be stood up (sit gets up first if get-up is on).
+Walk is always on. The choice is saved in `~/duck_skills_enabled.json` and
+applied at the next start; a skill only shows here if it was loaded, so load
+them all (`duck-skills`) and turn off what you don't want.
+
 **Eyes.** The Eyes card turns the eye LEDs (GPIO24 left, GPIO23 right) on and
 off and steps the brightness (5 to 100%, starts at 35%). Dimming is PWM from
 lgpio's own thread (`sudo apt install python3-lgpio` if it says on/off only),

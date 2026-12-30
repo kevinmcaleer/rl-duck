@@ -77,6 +77,7 @@ servo speed (5.24 rad/s), so the same limit is applied here.
 """
 
 import argparse
+import json
 import os
 import sys
 import time
@@ -126,6 +127,8 @@ LIMP_STILL_SECONDS = 0.5  # ... for this long, then torque back on and get up
 LIMP_MIN_SECONDS = 0.5  # stay limp at least this long
 LIMP_MAX_SECONDS = 5.0  # get up anyway after this long, still or not
 BUS_FAIL_STEPS = 5  # failed servo reads in a row before it stops and checks each servo
+SKILL_SETTINGS = os.path.expanduser("~/duck_skills_enabled.json")  # skills turned off on the web page
+STANDING = ("walk", "posture", "express", "lookat", "oneleg", "jump")
 EXPECTED_IMU_REMAP = "0,1,0, 1,0,0, 0,0,-1"  # Kev's duck (rl-duck runtime/bno085)
 
 
@@ -178,6 +181,7 @@ class Skills(RLWalk):
         ):
             if path:
                 self.policies[name] = OnnxInfer(path, awd=True)
+        self.loaded = dict(self.policies)  # every policy given; self.policies holds the ones turned on
         self.base_action_scale = self.action_scale
         self.skill = "walk"
         self.height = 0.0
@@ -213,11 +217,77 @@ class Skills(RLWalk):
         """
         self.look = np.clip([yaw, pitch], -1.0, 1.0)
 
+    def load_skill_settings(self):
+        """Turn off the skills that were off last time (saved by the web page)."""
+        try:
+            with open(SKILL_SETTINGS) as f:
+                off = json.load(f).get("disabled", [])
+        except (OSError, ValueError):
+            return
+        off = [k for k in off if k in self.loaded and k != "walk"]
+        for k in off:
+            self.policies.pop(k, None)
+        if off:
+            print("Turned off (from last time, " + SKILL_SETTINGS + "): " + ", ".join(off))
+
+    def disabled(self):
+        return [k for k in self.loaded if k not in self.policies]
+
+    def set_skill_enabled(self, name, on):
+        """Turn a loaded skill on or off (web page). Remembered in SKILL_SETTINGS."""
+        if name not in self.loaded:
+            print(f"{name} isn't loaded: start skills.py with --{name}")
+            return False
+        if name == "walk":
+            print("Walk can't be turned off: the other skills start and end in it")
+            return False
+        if on == (name in self.policies):
+            return False
+        if on:
+            self.policies[name] = self.loaded[name]
+            print(f"Turned on: {name}")
+        else:
+            self.policies.pop(name)
+            print(f"Turned off: {name}")
+        try:
+            with open(SKILL_SETTINGS, "w") as f:
+                json.dump({"disabled": self.disabled()}, f)
+        except OSError as e:
+            print(f"Couldn't save {SKILL_SETTINGS}: {e}")
+        if self.live is not None:
+            self.live.disabled = self.disabled()
+        if not on and self.skill == name:
+            return self.leave_disabled_skill()
+        return False
+
+    def leave_disabled_skill(self):
+        """The running skill was just turned off: stop it safely. True (it switched)."""
+        name = self.skill
+        if name in ("getup", "rollover", "safefall", "sit"):
+            # Stop moving: go limp and wait to be stood up (A or space), as after a
+            # fall with no get-up. From sitting, get up instead if that's on.
+            if name == "sit" and "getup" in self.policies:
+                self.after_getup = "posture" if "posture" in self.policies else "walk"
+                self.switch_skill("getup")
+                return True
+            print(f"{name} turned off while running: going limp. Stand it up and press A or space")
+            self.go_limp()
+            self.paused = True
+            self.limp_waiting = True
+            return True
+        self.gesture = None
+        self.switch_skill("posture" if "posture" in self.policies else "walk")
+        return True
+
     def switch_skill(self, new=None):
         """Change skill. With no name, RB's cycle: walk <-> posture."""
         if new is None:
             cycle = [k for k in ("walk", "posture", "lookat") if k in self.policies]
-            new = cycle[(cycle.index(self.skill) + 1) % len(cycle)]
+            new = cycle[(cycle.index(self.skill) + 1) % len(cycle)] if self.skill in cycle else "walk"
+        if new not in self.policies:  # turned off on the web page
+            fallback = "posture" if new in STANDING and "posture" in self.policies else "walk"
+            print(f"{new} is turned off: {fallback} instead")
+            new = fallback
         if self.limp_since is not None:
             self.torque_back_on()
         pad = self.xbox_controller
@@ -278,6 +348,18 @@ class Skills(RLWalk):
                     print("Falling: safe fall")
                     self.switch_skill("safefall")
                 return True
+        if self.skill == "safefall" and "getup" not in self.policies:
+            if time.time() - self.skill_started < SAFEFALL_SECONDS:
+                return False
+            if upright > TIP_UPRIGHTNESS:
+                print("Caught itself")
+                self.switch_skill(self.after_getup)
+            else:
+                print("Safe fall done. Get-up is off: going limp, stand it up and press A or space")
+                self.go_limp()
+                self.paused = True
+                self.limp_waiting = True
+            return True
         if "getup" not in self.policies:
             return False
         if self.skill == "safefall":
@@ -361,7 +443,7 @@ class Skills(RLWalk):
         if not (settled or lying >= LIMP_MAX_SECONDS):
             return True
         if "getup" not in self.policies:
-            print("Lying still. No get-up policy: stand it up and press A or space (it eases to the start pose)")
+            print("Lying still. Get-up is off or not loaded: stand it up and press A or space (it eases to the start pose)")
             self.paused = True
             self.limp_waiting = True
             return True
@@ -536,6 +618,8 @@ class Skills(RLWalk):
                 print(f"Can't switch walk/posture from {self.skill}" if "posture" in self.policies
                       else "No posture policy: start with --posture")
                 return False
+        if isinstance(req, tuple) and req[0] in ("enable", "disable"):
+            return self.set_skill_enabled(req[1], req[0] == "enable")
         if req in ("eyes", "eyes_up", "eyes_down"):
             self.eye_request(req)
             return False
@@ -869,13 +953,15 @@ def main():
         bus_check.check()
         print("Then run skills.py again.")
         sys.exit(1)
+    duck.load_skill_settings()
     if a.web:
         names = [n for n in duck.hwi.joints if "antenna" not in n]
-        duck.live = LiveView(names, list(duck.policies), a.web)
+        duck.live = LiveView(names, list(duck.loaded), a.web)
         duck.live.capture_stdout()
         # If the control loop doesn't take the page's emergency stop within
         # ESTOP_BACKUP s (stuck on the bus, say), the web thread cuts torque itself.
         duck.live.on_estop = duck.emergency_stop
+        duck.live.disabled = duck.disabled()
         duck.live.start()
     if a.walk_ref:
         # The gait phase period comes from the reference file the walk imitated.

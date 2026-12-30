@@ -86,3 +86,8 @@ button:disabled { opacity: .4; cursor: not-allowed; }
 #beyedown, #beyeup { width: 34px; font-weight: 700; }
 #eyelevel { min-width: 90px; text-align: center; font-variant-numeric: tabular-nums; }
 #eyelevel.on { color: #ffe66d; font-weight: 600; }
+#chips .chip { font: inherit; font-size: 13px; padding: 2px 9px; cursor: pointer; color: var(--text); }
+#chips .chip.on { color: #111; }
+#chips .chip.off { text-decoration: line-through; color: #777; background: #1a1c22; border-style: dashed; }
+#chips .chip.fixed { cursor: default; }
+#chipnote { margin-top: 6px; }
