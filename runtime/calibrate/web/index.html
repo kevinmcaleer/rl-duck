@@ -17,6 +17,7 @@
   <div class="spacer"></div>
   <label class="toggle"><input type="checkbox" id="ghost" checked> ghost at zero pose</label>
   <label class="toggle"><input type="checkbox" id="arcs" checked> range arcs</label>
+  <label class="toggle"><input type="checkbox" id="focus" checked> fade other parts</label>
   <button id="save">Save offsets &amp; limits</button>
   <button id="hw">Write limits to servos…</button>
   <button id="estop" class="estop" title="Space or Esc">EMERGENCY STOP<small>Space / Esc</small></button>
@@ -51,9 +52,8 @@
     </div>
   </section>
   <aside>
-    <div id="list"></div>
-    <div id="detail"></div>
-    <div id="events"></div>
+    <div id="col-list"><div id="list"></div><div id="events"></div></div>
+    <div id="col-detail"><div id="banner"></div><div id="detail"></div></div>
   </aside>
 </main>
 <dialog id="hwdlg">
