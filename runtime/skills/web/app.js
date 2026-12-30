@@ -250,6 +250,27 @@ function render() {
   else { c.textContent = "live"; c.className = "pill ok"; }
 }
 
+// ---------------------------------------------------------------- tilt over time
+// Roll: + when the duck's left side is up (leaning to its right). Pitch: + nose down.
+function renderTilt() {
+  const st = state.tilt_stats, cv = $("tiltplot");
+  const g = cv.getContext("2d"), W = cv.width, H = cv.height;
+  g.clearRect(0, 0, W, H);
+  if (!st) { $("tiltstats").textContent = "—"; return; }
+  const span = Math.max(10, ...st.trace.map((t) => Math.max(Math.abs(t[0]), Math.abs(t[1])))) * 1.1;
+  const y = (v) => H / 2 - (v / span) * (H / 2);
+  g.strokeStyle = "#333"; g.beginPath(); g.moveTo(0, H / 2); g.lineTo(W, H / 2); g.stroke();
+  [[0, "#ff8c69"], [1, "#6cb6ff"]].forEach(([k, c]) => {
+    g.strokeStyle = c; g.lineWidth = 1.5; g.beginPath();
+    st.trace.forEach((t, i) => { const x = (i / Math.max(1, st.trace.length - 1)) * W; i ? g.lineTo(x, y(t[k])) : g.moveTo(x, y(t[k])); });
+    g.stroke();
+  });
+  g.fillStyle = "#666"; g.font = "10px system-ui"; g.fillText(`±${span.toFixed(0)}°`, 4, 11);
+  const f = (a) => `avg <b>${a[0] >= 0 ? "+" : ""}${a[0].toFixed(1)}°</b>, ${a[1].toFixed(0)}° to ${a[2].toFixed(0)}°`;
+  $("tiltstats").innerHTML = `<span class="r">roll</span> ${f(st.roll)}<br><span class="p">pitch</span> ${f(st.pitch)}` +
+    `<br><span class="dim">Swinging around 0 is the stepping sway; an average far from 0 is a real lean.</span>`;
+}
+
 // ---------------------------------------------------------------- joints table
 const SIDE = (n) => n.replace("left_", "L ").replace("right_", "R ").replace(/_/g, " ");
 function renderJoints() {
@@ -337,6 +358,7 @@ async function poll() {
     }
     render();
     renderJoints();
+    renderTilt();
   } catch (e) {
     $("conn").textContent = "skills app not running";
     $("conn").className = "pill bad";
