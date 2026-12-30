@@ -39,6 +39,9 @@ Controls
                   hop for JUMP_SECONDS, then it settles and goes back to posture
     A pause, B sound, X projector, triggers antennas, as before
 
+Web page: http://<pi>:8001 shows the skill and a 3D duck; tick "Drive from
+this page" to walk with W A S D (see live_view.py).
+
 No Xbox pad? With no gamepad found (or with --keyboard) it is driven from the
 terminal it runs in, over SSH too: see keyboard_controller.py, or press h.
 g gets the duck up (rolling over first if it is on its back).
@@ -176,6 +179,8 @@ class Skills(RLWalk):
         self.side = 0.0  # one-leg: +1 lift left foot, -1 right
         self.jump_started = 0.0
         self.live = None  # LiveView when the web page is on (--web)
+        self.web_driving = False
+        self.estopped = False
 
     def set_look_target(self, yaw, pitch):
         """Where to look, -1..1 each: yaw left (+) / right, pitch up (+) / down.
@@ -299,6 +304,19 @@ class Skills(RLWalk):
                 return True
         return False
 
+    def emergency_stop(self):
+        """Torque off on every servo (the duck goes limp) and stay paused until restarted."""
+        if not self.estopped:
+            self.estopped = True
+            self.paused = True
+            try:
+                self.hwi.turn_off()
+            except Exception as e:  # noqa: BLE001
+                print(f"Emergency stop: torque off failed: {e}")
+            print("EMERGENCY STOP: torque off on all servos. Restart skills.py to go again.")
+        if self.live is not None:
+            self.live.estop_done = True
+
     def publish(self, obs=None):
         """Hand the live web page what this step did (no extra servo reads)."""
         if self.live is None:
@@ -316,9 +334,25 @@ class Skills(RLWalk):
                           feet=obs[-4:-2], commands=self.last_commands, extra=extra)
 
     def handle_request(self):
-        """Keyboard-only actions (no Xbox button for these). True if it switched."""
+        """Keyboard and web page actions (no Xbox button for these). True if it switched."""
         take = getattr(self.xbox_controller, "take_request", None)
         req = take() if take else None
+        if req is None and self.live is not None:
+            req = self.live.take_request()
+            if req == "pause" and self.estopped:
+                print("Emergency stop is on: restart skills.py to go again")
+                return False
+            if req == "pause":  # the page's button toggles
+                self.paused = not self.paused
+                print("PAUSE (web page)" if self.paused else "UNPAUSE (web page)")
+                return False
+            if req == "switch":
+                if "posture" in self.policies and self.skill in ("walk", "posture", "lookat"):
+                    self.switch_skill()
+                    return True
+                print(f"Can't switch walk/posture from {self.skill}" if "posture" in self.policies
+                      else "No posture policy: start with --posture")
+                return False
         if req == "pause":
             self.paused = True
             print("PAUSE")
@@ -350,6 +384,8 @@ class Skills(RLWalk):
             start_t = time.time()
             while True:
                 t = time.time()
+                if self.live is not None and self.live.estop_requested and not self.estopped:
+                    self.emergency_stop()
                 self.last_commands, self.buttons, left_trigger, right_trigger = (
                     self.xbox_controller.get_last_command()
                 )
@@ -423,12 +459,21 @@ class Skills(RLWalk):
                     self.paused = not self.paused
                     print("PAUSE" if self.paused else "UNPAUSE")
 
+                if self.estopped:
+                    self.paused = True  # nothing un-pauses after an emergency stop
                 if self.paused:
                     self.publish()
                     time.sleep(0.1)
                     continue
 
                 commands = np.array(self.last_commands, dtype=float)
+                web = self.live.drive() if self.live is not None else None
+                if web is not None or self.web_driving:
+                    if web is None and hasattr(self.xbox_controller, "walk"):
+                        self.xbox_controller.walk[:] = 0  # terminal keys: don't walk off on old speeds
+                    self.web_driving = web is not None
+                if web is not None and self.skill == "walk":
+                    commands[0:3] = web
                 if self.skill == "posture":
                     commands[0:3] = [self.height, 0.0, 0.0]
                 elif self.skill in ("sit", "getup", "rollover", "safefall"):
@@ -574,6 +619,9 @@ def main():
         names = [n for n in duck.hwi.joints if "antenna" not in n]
         duck.live = LiveView(names, list(duck.policies), a.web)
         duck.live.capture_stdout()
+        # If the control loop doesn't take the page's emergency stop within
+        # ESTOP_BACKUP s (stuck on the bus, say), the web thread cuts torque itself.
+        duck.live.on_estop = duck.emergency_stop
         duck.live.start()
     if a.walk_ref:
         # The gait phase period comes from the reference file the walk imitated.

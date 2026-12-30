@@ -11,12 +11,15 @@ A terminal only sends key presses, never releases, so:
   - z / c toggle a trigger fully on or off, j pulls both for a moment
 
 Keys
-  arrows      walk: up/down faster forward/back, left/right turn
-              head mode (posture, look-at): up/down head pitch, left/right head yaw
+  w s         walk: faster forward / backward (each press steps the speed)
+  a d         walk: turn left / right
+  q e         walk: step sideways left / right
+  enter or 0  stop: every stick back to 0
+  arrows      walk: as w s a d;  head mode (posture, look-at): up/down head
+              pitch, left/right head yaw
   [ ]         walk: step sideways left/right;  head mode: head roll
   i k         neck up / down (head mode)
-  s           stop: every stick back to 0
-  space or a  A (pause / unpause)
+  space       A (pause / unpause)
   b x y       B, X, Y
   r           RB (walk <-> posture)
   l           LB (sit / get up from sitting; faster gait while walking)
@@ -62,7 +65,8 @@ HEAD_ROLL_RANGE = [-0.5, 0.5]
 
 ARROWS = {"\x1b[A": "up", "\x1b[B": "down", "\x1b[C": "right", "\x1b[D": "left",
           "\x1bOA": "up", "\x1bOB": "down", "\x1bOC": "right", "\x1bOD": "left"}
-BUTTON_KEYS = {" ": "A", "a": "A", "b": "B", "x": "X", "y": "Y", "r": "RB", "l": "LB",
+WASD = {"w": (0, 1), "s": (0, -1), "a": (2, 1), "d": (2, -1), "q": (1, 1), "e": (1, -1)}
+BUTTON_KEYS = {" ": "A", "b": "B", "x": "X", "y": "Y", "r": "RB", "l": "LB",
                "+": "dpad_up", "=": "dpad_up", "-": "dpad_down", "_": "dpad_down"}
 
 
@@ -124,7 +128,7 @@ class KeyboardController:
             data = os.read(self.fd, 64)
             if not data:  # terminal gone: stop moving and pause
                 print("Terminal closed: stopping and pausing")
-                self.keys.put("s")
+                self.keys.put("0")
                 self.keys.put("PAUSE")
                 return
             for k in split_keys(data.decode(errors="ignore")):
@@ -145,6 +149,13 @@ class KeyboardController:
                 i, d = {"up": (0, 1), "down": (0, -1), "left": (2, 1), "right": (2, -1)}[arrow]
                 self.walk[i] = np.clip(self.walk[i] + d * STEP, -1, 1)
             self._show()
+        elif k in WASD:
+            if self.head_control_mode:
+                print("w s a d q e only work in the walk (r goes back to it)")
+            else:
+                i, d = WASD[k]
+                self.walk[i] = np.clip(self.walk[i] + d * STEP, -1, 1)
+                self._show()
         elif k in ("[", "]"):
             d = 1 if k == "[" else -1
             if self.head_control_mode:
@@ -155,7 +166,7 @@ class KeyboardController:
         elif k in ("i", "k"):
             self.head[0] = np.clip(self.head[0] + (STEP if k == "i" else -STEP), -1, 1)
             self._show()
-        elif k == "s":
+        elif k in ("\n", "\r", "0"):
             self.walk[:] = 0
             self.head[:] = 0
             print("Stop: sticks at 0")

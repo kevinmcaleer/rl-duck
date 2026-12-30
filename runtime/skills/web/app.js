@@ -201,7 +201,8 @@ function render() {
   if (skill === "express" && s.extra?.gesture) desc = `Gesture: ${s.extra.gesture.replace("_", " ")}`;
   $("skilldesc").textContent = desc;
   const bits = [];
-  if (s.paused) bits.push("paused (A to go on)");
+  if (s.estop) bits.push("EMERGENCY STOP: torque off");
+  else if (s.paused) bits.push("paused (A to go on)");
   if (s.in_skill != null) bits.push(`for ${dur(s.in_skill)}`);
   if (skill === "posture" && s.extra?.height != null) bits.push(`height ${s.extra.height >= 0 ? "+" : ""}${s.extra.height.toFixed(2)}`);
   $("state").textContent = bits.join(" · ");
@@ -242,10 +243,88 @@ function render() {
   if (atBottom) ev.scrollTop = ev.scrollHeight;
   if (s.events.length) lastSeq = s.events[s.events.length - 1].seq;
 
+  $("estopbanner").hidden = !s.estop;
+  if (s.estop && driveOn) setDrive(false);
   const c = $("conn");
   if (stale) { c.textContent = s.age == null ? "waiting for the control loop" : "no new data"; c.className = "pill warn"; }
   else { c.textContent = "live"; c.className = "pill ok"; }
 }
+
+// ---------------------------------------------------------------- joints table
+const SIDE = (n) => n.replace("left_", "L ").replace("right_", "R ").replace(/_/g, " ");
+function renderJoints() {
+  if (!state.q || !model) return;
+  const rows = state.joint_names.map((n, i) => {
+    const q = state.q[i], h = model.home[n] ?? 0, d = (q - h) * DEG;
+    const cls = Math.abs(d) > 15 ? "bad" : Math.abs(d) > 8 ? "off" : "";
+    return `<tr class="${cls}"><td>${esc(SIDE(n))}</td><td class="v">${(q * DEG).toFixed(0)}°</td><td class="v">${(h * DEG).toFixed(0)}°</td><td class="v">${d >= 0 ? "+" : ""}${d.toFixed(0)}°</td></tr>`;
+  });
+  $("joints").innerHTML = `<tr><th>joint</th><th>servo</th><th>pose</th><th>diff</th></tr>` + rows.join("") +
+    `<tr><td colspan="4" class="dim small">Compare while it stands still: walking moves the legs. Red (over 15°) while standing usually means a wrong zero.</td></tr>`;
+}
+
+// ---------------------------------------------------------------- driving (WASD)
+const held = new Set();
+const KEYS = { w: [0, 1], s: [0, -1], a: [2, 1], d: [2, -1], q: [1, 1], e: [1, -1] };
+let driveOn = false, shift = false;
+const post = (path, body) => fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), keepalive: true });
+
+function driveVector() {
+  const v = [0, 0, 0];
+  for (const k of held) if (KEYS[k]) v[KEYS[k][0]] += KEYS[k][1];
+  const sp = shift ? 1 : parseFloat($("speed").value);
+  return v.map((x) => Math.max(-1, Math.min(1, x)) * sp);
+}
+function showKeys() {
+  document.querySelectorAll("kbd[data-k]").forEach((el) => el.classList.toggle("down", held.has(el.dataset.k)));
+}
+function setDrive(on) {
+  driveOn = on;
+  $("drive").checked = on;
+  $("driveon").hidden = !on;
+  $("drivecard").classList.toggle("on", on);
+  held.clear();
+  showKeys();
+  if (!on) post("api/drive", { v: [0, 0, 0] }); // last word is "stand still"; then it times out
+}
+// Take focus off clicked controls, so space doesn't also press them.
+document.querySelectorAll("#drivecard input, #drivecard button").forEach((el) => el.addEventListener("click", () => setTimeout(() => el.blur(), 0)));
+$("drive").addEventListener("change", (e) => setDrive(e.target.checked));
+$("speed").addEventListener("input", (e) => ($("speedv").textContent = Math.round(e.target.value * 100) + "%"));
+$("bpause").addEventListener("click", () => post("api/request", { what: "pause" }));
+$("bswitch").addEventListener("click", () => post("api/request", { what: "switch" }));
+$("bgetup").addEventListener("click", () => post("api/request", { what: "getup" }));
+document.querySelectorAll("kbd[data-k]").forEach((el) => {
+  el.addEventListener("pointerdown", (e) => { e.preventDefault(); held.add(el.dataset.k); showKeys(); });
+  for (const ev of ["pointerup", "pointerleave", "pointercancel"]) el.addEventListener(ev, () => { held.delete(el.dataset.k); showKeys(); });
+});
+function estop() {
+  setDrive(false);
+  post("api/estop", { why: "button" });
+}
+$("estop").addEventListener("click", estop);
+window.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") { estop(); e.preventDefault(); return; }
+  if (!driveOn || e.target.tagName === "INPUT" && e.target.type !== "checkbox" && e.target.type !== "range") return;
+  const k = e.key.toLowerCase();
+  shift = e.shiftKey;
+  if (KEYS[k]) { held.add(k); showKeys(); e.preventDefault(); return; }
+  if (e.repeat) return;
+  if (k === " ") { post("api/request", { what: "pause" }); e.preventDefault(); }
+  else if (k === "r") post("api/request", { what: "switch" });
+  else if (k === "g") post("api/request", { what: "getup" });
+});
+window.addEventListener("keyup", (e) => { shift = e.shiftKey; held.delete(e.key.toLowerCase()); showKeys(); });
+// Leaving the page stops the duck.
+window.addEventListener("blur", () => { if (driveOn) setDrive(false); });
+document.addEventListener("visibilitychange", () => { if (document.hidden && driveOn) setDrive(false); });
+setInterval(() => {
+  if (!driveOn) return;
+  post("api/drive", { v: driveVector() }).catch(() => {});
+  const msg = !state ? "" : state.skill !== "walk" ? `W A S D only walk in the walk skill (now: ${NAMES[state.skill] || state.skill}). R switches.`
+    : state.paused ? "Paused: space to go." : "";
+  $("drivemsg").textContent = msg;
+}, 100);
 
 async function poll() {
   try {
@@ -257,6 +336,7 @@ async function poll() {
       prevQ = nextQ; nextQ = q; gotAt = performance.now();
     }
     render();
+    renderJoints();
   } catch (e) {
     $("conn").textContent = "skills app not running";
     $("conn").className = "pill bad";
