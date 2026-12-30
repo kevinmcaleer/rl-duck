@@ -363,8 +363,16 @@ function render() {
       `<div class="joint" data-j="${n}"><span class="id">${by[n].id}</span>
         <div><span class="name">${nice(n)}</span><span class="held"></span><div class="barbox"></div></div>
         <span class="deg"></span>
-        <button class="tq" title="Torque on (hold here) / off (limp)"><i></i><span></span></button></div>`).join("")).join("");
+        <button class="tq" title="Torque on (hold here) / off (limp)"><i></i><span></span></button>
+        <span class="zbtns"><button class="z-set" title="SET ZERO: call where this servo is now 0° (limp only, can be undone)">set 0</button><button class="z-undo" title="Undo: put back the saved zero">undo</button><button class="z-go" title="GO TO 0°: torque on and move slowly to 0°">→ 0°</button></span></div>`).join("")).join("");
     list.addEventListener("pointerdown", (e) => {
+      const zb = e.target.closest(".z-set, .z-undo, .z-go");
+      if (zb) {
+        e.stopPropagation();
+        const n = zb.closest(".joint").dataset.j;
+        api(zb.classList.contains("z-set") ? "zero" : zb.classList.contains("z-undo") ? "revert" : "goto_zero", { joint: n });
+        return;
+      }
       const tq = e.target.closest(".tq");
       if (tq) {
         e.stopPropagation();
@@ -382,6 +390,9 @@ function render() {
     row.querySelector(".held").textContent = "";
     row.querySelector(".tq").classList.toggle("on", j.held);
     row.querySelector(".tq span").textContent = j.held ? "ON" : "off";
+    row.querySelector(".z-set").disabled = j.held || !j.status;
+    row.querySelector(".z-undo").hidden = j.offset === j.saved_offset;
+    row.querySelector(".z-go").disabled = !j.status;
     row.querySelector(".barbox").innerHTML = bar(j);
     row.querySelector(".deg").textContent = j.status ? fmt(j.q) : "no reply";
   }
