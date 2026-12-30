@@ -1,0 +1,233 @@
+"""Live web page for the skill switcher: which skill is running, and a 3D duck.
+
+skills.py starts this with --web (port 8001 by default) and calls publish()
+once per control step. The page polls /api/state a few times a second and
+poses the same 3D model the calibration page uses (runtime/calibrate/web) from
+the joint angles the control loop already read from the servos, tilted by the
+IMU. It only watches: there are no buttons that move the duck.
+
+Cost to the control loop: publish() copies a few small arrays and stores them;
+the JSON is built in the web server's own thread, only when the page asks.
+
+Try the page without the duck (cycles through made-up skills):
+
+    python runtime/skills/live_view.py --demo
+    open http://localhost:8001
+"""
+
+import argparse
+import collections
+import json
+import math
+import os
+import sys
+import threading
+import time
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+WEB = os.path.join(HERE, "web")
+MODEL_WEB = os.path.join(HERE, "..", "calibrate", "web")  # duck_model.json and three.js
+SHARED = ("/duck_model.json", "/vendor/")
+
+# What each skill does, for the page.
+SKILL_INFO = {
+    "walk": "Walking: left stick walks, right stick turns",
+    "posture": "Standing: d-pad sets the height, sticks move the head",
+    "sit": "Sitting down",
+    "getup": "Getting up",
+    "rollover": "Rolling over off its back",
+    "safefall": "Falling safely: head kept off the floor",
+    "express": "Playing a gesture",
+    "lookat": "Looking at a target",
+    "oneleg": "Standing on one leg",
+    "jump": "Jumping",
+}
+
+
+class _Tee:
+    """Passes writes through to the real stdout and keeps finished lines."""
+
+    def __init__(self, real, sink):
+        self.real, self.sink, self.buf = real, sink, ""
+
+    def write(self, s):
+        self.real.write(s)
+        self.buf += s
+        while True:
+            cut = min((i for i in (self.buf.find("\n"), self.buf.find("\r")) if i >= 0), default=-1)
+            if cut < 0:
+                break
+            line, ends_cr = self.buf[:cut].strip(), self.buf[cut] == "\r"
+            self.buf = self.buf[cut + 1:]
+            if line and not ends_cr:  # \r lines are live counters, not events
+                self.sink(line)
+        if len(self.buf) > 2000:
+            self.buf = ""
+        return len(s)
+
+    def flush(self):
+        self.real.flush()
+
+    def __getattr__(self, name):
+        return getattr(self.real, name)
+
+
+class LiveView:
+    def __init__(self, joint_names, skills, port=8001):
+        self.joint_names = list(joint_names)
+        self.skills = list(skills)
+        self.port = port
+        self.events = collections.deque(maxlen=40)
+        self.seq = 0
+        self.latest = None  # tuple written by publish(), read by the web thread
+        self.steps = collections.deque(maxlen=100)  # control step times, for the loop rate
+        self.overruns = 0
+        self.started = time.time()
+
+    # ------------------------------------------------------------ control loop side
+    def event(self, text):
+        self.seq += 1
+        self.events.append((self.seq, time.time(), text))
+        if "budget exceeded" in text:
+            self.overruns += 1
+
+    def capture_stdout(self):
+        """Every printed line also shows in the page's event list."""
+        sys.stdout = _Tee(sys.stdout, self.event)
+
+    def publish(self, skill, paused, since, q=None, target=None, accel=None, gyro=None,
+                feet=None, commands=None, extra=None):
+        """Store the latest state. Cheap: copies, no JSON, no locks."""
+        now = time.time()
+        if not paused and q is not None:
+            self.steps.append(now)
+        cp = (lambda a: None if a is None else [float(x) for x in a])
+        body = (cp(q), cp(target), cp(accel), cp(gyro), cp(feet), cp(commands))
+        if q is None and self.latest is not None:  # paused: keep showing the last pose
+            body = self.latest[4:10]
+        self.latest = (now, skill, bool(paused), since, *body, dict(extra or {}))
+
+    # ------------------------------------------------------------ web side
+    def snapshot(self):
+        st = self.latest
+        out = {"joint_names": self.joint_names, "skills": self.skills, "info": SKILL_INFO,
+               "uptime": time.time() - self.started, "overruns": self.overruns,
+               "events": [{"seq": s, "t": t, "text": x} for s, t, x in list(self.events)]}
+        steps = list(self.steps)
+        out["loop_hz"] = (len(steps) - 1) / (steps[-1] - steps[0]) if len(steps) > 10 and steps[-1] > steps[0] else None
+        if st is None:
+            return out
+        now, skill, paused, since, q, target, accel, gyro, feet, commands, extra = st
+        out.update(age=time.time() - now, skill=skill, paused=paused, in_skill=time.time() - since,
+                   q=q, target=target, accel=accel, gyro=gyro, feet=feet, commands=commands, extra=extra)
+        if accel and math.hypot(*accel) > 1e-3:
+            n = math.sqrt(sum(a * a for a in accel))
+            out["upright"] = accel[2] / n
+        return out
+
+    def start(self):
+        view = self
+
+        class Handler(SimpleHTTPRequestHandler):
+            def __init__(self, *a, **k):
+                super().__init__(*a, directory=WEB, **k)
+
+            def translate_path(self, path):
+                # The 3D model and three.js come from the calibration page's folder.
+                if path.startswith(SHARED):
+                    self.directory = MODEL_WEB
+                return super().translate_path(path)
+
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                if self.path.startswith("/api/state"):
+                    body = json.dumps(view.snapshot()).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                return super().do_GET()
+
+        srv = ThreadingHTTPServer(("0.0.0.0", self.port), Handler)
+        srv.daemon_threads = True
+        threading.Thread(target=srv.serve_forever, daemon=True, name="live-view").start()
+        print(f"Live page: http://{os.uname().nodename}.local:{self.port}  (or this Pi's IP)")
+        return srv
+
+
+# ---------------------------------------------------------------- demo
+def _demo(port):
+    """Made-up states so the page can be tried without the duck."""
+    names = ["left_hip_yaw", "left_hip_roll", "left_hip_pitch", "left_knee", "left_ankle",
+             "neck_pitch", "head_pitch", "head_yaw", "head_roll",
+             "right_hip_yaw", "right_hip_roll", "right_hip_pitch", "right_knee", "right_ankle"]
+    home = [0.002, 0.053, -0.63, 1.368, -0.784, 0, 0, 0, 0, -0.003, -0.065, 0.635, 1.379, -0.796]
+    plan = [("walk", 8), ("posture", 5), ("express", 5), ("lookat", 5), ("sit", 4), ("getup", 4), ("walk", 6),
+            ("safefall", 2), ("getup", 4)]
+    lv = LiveView(names, ["walk", "posture", "sit", "getup", "safefall", "express", "lookat"], port)
+    lv.capture_stdout()
+    lv.start()
+    t0 = time.time()
+    total = sum(d for _, d in plan)
+    last_skill = None
+    since = t0
+    while True:
+        t = (time.time() - t0) % total
+        for skill, d in plan:
+            if t < d:
+                break
+            t -= d
+        if skill != last_skill:
+            print(f"Skill: {skill}")
+            last_skill, since = skill, time.time()
+        w = 2 * math.pi
+        q = list(home)
+        tilt = [0.0, 0.0, 9.81]
+        cmds = [0.0] * 7
+        feet = [1.0, 1.0]
+        if skill == "walk":
+            s = math.sin(w * 1.6 * t)
+            q[2] += 0.35 * s; q[3] += 0.4 * max(0, s); q[4] -= 0.2 * s
+            q[11] += 0.35 * s; q[12] += 0.4 * max(0, -s); q[13] += 0.2 * s
+            feet = [1.0 if s < 0.3 else 0.0, 1.0 if s > -0.3 else 0.0]
+            cmds[:3] = [0.15, 0.0, 0.3 * math.sin(w * 0.1 * t)]
+        elif skill == "posture":
+            h = math.sin(w * 0.2 * t)
+            cmds[0] = h
+            for i, k in ((2, -1), (3, 1), (4, -1), (11, 1), (12, 1), (13, -1)):
+                q[i] += 0.25 * h * k
+        elif skill == "express":
+            q[5] = 0.15 * math.sin(w * 1.2 * t); q[6] = 0.45 * math.sin(w * 1.2 * t)
+        elif skill == "lookat":
+            q[7] = 1.0 * math.sin(w * 0.25 * t); q[6] = 0.3 * math.sin(w * 0.5 * t)
+            cmds[1:3] = [q[7] / 1.5, q[6] / 0.78]
+        elif skill == "sit":
+            k = min(1.0, t / 2)
+            q[3] += 0.6 * k; q[12] += 0.6 * k; q[2] -= 0.5 * k; q[11] += 0.5 * k
+        elif skill == "getup":
+            a = max(0.0, 1.2 * (1 - t / 3))
+            tilt = [9.81 * math.sin(a), 0.0, 9.81 * math.cos(a)]
+        elif skill == "safefall":
+            a = min(1.4, t)
+            tilt = [-9.81 * math.sin(a), 0.0, 9.81 * math.cos(a)]
+            q[5] = 0.6 * a / 1.4
+        target = [x + 0.02 * math.sin(w * 3 * t) for x in q]
+        extra = {"gesture": "nod"} if skill == "express" else {}
+        lv.publish(skill, False, since, q, target, tilt, [0.0, 0.0, 0.0], feet, cmds, extra)
+        time.sleep(0.02)
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--demo", action="store_true", help="made-up states, no duck needed")
+    p.add_argument("--port", type=int, default=8001)
+    a = p.parse_args()
+    if not a.demo:
+        p.error("run skills.py --web to see the real duck, or pass --demo")
+    _demo(a.port)

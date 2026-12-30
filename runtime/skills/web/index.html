@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Duck skills: live</title>
+<link rel="stylesheet" href="style.css">
+<script type="importmap">
+  { "imports": { "three": "./vendor/three.module.min.js" } }
+</script>
+</head>
+<body>
+<header>
+  <h1>Duck skills: live</h1>
+  <span id="conn" class="pill">connecting…</span>
+  <div class="spacer"></div>
+  <label class="toggle"><input type="checkbox" id="tilt" checked> tilt with the IMU</label>
+  <label class="toggle"><input type="checkbox" id="ghost"> show targets</label>
+  <label class="toggle"><input type="checkbox" id="spin"> slow spin</label>
+</header>
+<main>
+  <section id="view">
+    <canvas id="c"></canvas>
+    <div id="overlay">
+      <div id="skillbig">—</div>
+      <div id="skilldesc"></div>
+    </div>
+    <div id="legend">
+      <div><i class="sw real"></i> real duck (joint angles read from the servos)</div>
+      <div><i class="sw ghost"></i> targets the policy sent (with "show targets")</div>
+      <div><i class="sw foot"></i> foot touching the ground</div>
+      <div class="hint">Drag to orbit, scroll to zoom, right-drag to pan.</div>
+    </div>
+    <div id="views">
+      <button data-view="front">Front</button><button data-view="side">Side</button>
+      <button data-view="back">Back</button><button data-view="quarter">Quarter</button>
+    </div>
+  </section>
+  <aside>
+    <div class="card" id="now">
+      <div class="label">Current skill</div>
+      <div id="skill" class="skill">—</div>
+      <div id="state" class="dim"></div>
+    </div>
+    <div class="card">
+      <div class="label">Skills loaded</div>
+      <div id="chips"></div>
+    </div>
+    <div class="card">
+      <div class="label">Commands going into the policy</div>
+      <table id="cmds"></table>
+    </div>
+    <div class="card grid2">
+      <div><div class="label">Body</div><div id="tiltinfo"></div></div>
+      <div><div class="label">Feet</div><div id="feet"></div></div>
+      <div><div class="label">Control loop</div><div id="loop"></div></div>
+      <div><div class="label">Running for</div><div id="uptime"></div></div>
+    </div>
+    <div class="card">
+      <div class="label">What the skills app printed</div>
+      <div id="events"></div>
+    </div>
+  </aside>
+</main>
+<script type="module" src="app.js"></script>
+</body>
+</html>

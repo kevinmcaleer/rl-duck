@@ -11,6 +11,29 @@ python ~/rl-duck/runtime/skills/skills.py \
     --sit ~/sit_m3.onnx --getup ~/getup_m4b.onnx -p 32 --cutoff_frequency 40
 ```
 
+## Live web page: current skill and the 3D duck
+
+While `skills.py` runs it serves a page at `http://bdx01.local:8001` (or the
+Pi's IP, port 8001) that shows which skill is running, what it is doing, the
+commands going into the policy, and the 3D model from the calibration page
+posed from the joint angles the control loop reads from the servos, tilted by
+the IMU. The feet light up green when their contact switches are pressed, and
+"show targets" adds a blue ghost of where the policy is sending each joint.
+Everything the app prints (skill changes, fall detected, ...) is listed too.
+
+The page only watches: nothing on it moves the duck. It reads no extra servo
+data, so it does not slow the control loop (publishing a step takes a few
+microseconds; the JSON is built in the web server's thread when the page asks).
+
+- `--web 8002` uses another port, `--web 0` turns the page off.
+- The calibration page (port 8000) opens the servo bus itself, so run one or
+  the other, not both.
+- Try the page without the duck: `python live_view.py --demo`, then open
+  `http://localhost:8001`. It cycles through made-up skills.
+
+The model and three.js are served from `../calibrate/web`, so keep both
+folders of the repo together.
+
 ## No Xbox pad: drive it from the terminal
 
 If no gamepad is connected, `skills.py` says so and takes keys from the
