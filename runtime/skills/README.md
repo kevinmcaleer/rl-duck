@@ -48,6 +48,13 @@ box stops it too. While the page drives, it overrides the pad's left and right
 sticks for walking; the pad's buttons still work. WASD only walks in the walk
 skill.
 
+The body tilt graph shows roll (orange, + = leaning to the duck's right) and
+pitch (blue, + = nose down) from the IMU for the last 5 s, with the average
+and range. The walk policy keeps stepping at zero command, so the body sways
+from side to side: one reading (or one screenshot) can catch it mid-sway. An
+average near 0 that swings both ways is that sway; an average well away from
+0 is a real lean.
+
 The joint table lists each joint's angle as the servos report it, next to the
 standing pose the policies expect. A joint far from it while the duck stands
 (red) has a wrong zero in `~/duck_config.json`: fix it with the calibration

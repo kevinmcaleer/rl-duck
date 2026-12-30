@@ -41,6 +41,7 @@ DRIVE_TIMEOUT = 0.4  # s without a /api/drive message before the page's walk com
 # Same ranges as the Xbox pad and the terminal keys: forward, sideways, turn.
 DRIVE_RANGE = ((-0.15, 0.15), (-0.2, 0.2), (-1.0, 1.0))
 REQUESTS = ("pause", "switch", "getup")
+TILT_STEPS = 250  # control steps of roll/pitch kept for the average (5 s at 50 Hz)
 ESTOP_BACKUP = 0.3  # s: if the control loop hasn't cut torque by then, the web thread does
 
 # What each skill does, for the page.
@@ -95,6 +96,7 @@ class LiveView:
         self.seq = 0
         self.latest = None  # tuple written by publish(), read by the web thread
         self.steps = collections.deque(maxlen=100)  # control step times, for the loop rate
+        self.tilt = collections.deque(maxlen=TILT_STEPS)  # (roll, pitch) deg per step, last few s
         self.overruns = 0
         self.started = time.time()
         self.drive_cmd = None  # (forward, sideways, turn) in -1..1, from the page
@@ -158,6 +160,10 @@ class LiveView:
             self.steps.append(now)
         cp = (lambda a: None if a is None else [float(x) for x in a])
         body = (cp(q), cp(target), cp(accel), cp(gyro), cp(feet), cp(commands))
+        if accel is not None:
+            ax, ay, az = float(accel[0]), float(accel[1]), float(accel[2])
+            self.tilt.append((math.degrees(math.atan2(ay, az)),
+                              math.degrees(math.atan2(-ax, math.hypot(ay, az)))))
         if q is None and self.latest is not None:  # paused: keep showing the last pose
             body = self.latest[4:10]
         self.latest = (now, skill, bool(paused), since, *body, dict(extra or {}))
@@ -169,6 +175,12 @@ class LiveView:
                "uptime": time.time() - self.started, "overruns": self.overruns,
                "driving": self.driving, "estop": self.estop_requested, "estop_done": self.estop_done,
                "events": [{"seq": s, "t": t, "text": x} for s, t, x in list(self.events)]}
+        tilt = list(self.tilt)
+        if len(tilt) > 10:
+            r, p = [t[0] for t in tilt], [t[1] for t in tilt]
+            out["tilt_stats"] = {"seconds": len(tilt) / 50, "roll": [sum(r) / len(r), min(r), max(r)],
+                                 "pitch": [sum(p) / len(p), min(p), max(p)],
+                                 "trace": tilt[::5]}  # 10 per second for the little graph
         steps = list(self.steps)
         out["loop_hz"] = (len(steps) - 1) / (steps[-1] - steps[0]) if len(steps) > 10 and steps[-1] > steps[0] else None
         if st is None:
