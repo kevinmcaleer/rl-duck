@@ -21,7 +21,33 @@ the IMU. The feet light up green when their contact switches are pressed, and
 "show targets" adds a blue ghost of where the policy is sending each joint.
 Everything the app prints (skill changes, fall detected, ...) is listed too.
 
-The page only watches: nothing on it moves the duck. It reads no extra servo
+### Driving from the page (WASD)
+
+Tick **Drive from this page**, then hold the keys:
+
+| Key | Does |
+|---|---|
+| `W` / `S` | walk forward / backward |
+| `A` / `D` | turn left / right |
+| `Q` / `E` | step sideways left / right |
+| Shift | full speed (otherwise the speed slider) |
+| space | pause / go (Xbox A) |
+| `R` | walk <-> posture (Xbox RB) |
+| `G` | get up |
+
+The duck walks only while a key is held. The page sends the keys 10 times a
+second; if nothing arrives for 0.4 s (keys released, tab closed or hidden,
+Wi-Fi gone) the walk command goes back to 0. Leaving the tab or unticking the
+box stops it too. While the page drives, it overrides the pad's left and right
+sticks for walking; the pad's buttons still work. WASD only walks in the walk
+skill.
+
+The joint table lists each joint's angle as the servos report it, next to the
+standing pose the policies expect. A joint far from it while the duck stands
+(red) has a wrong zero in `~/duck_config.json`: fix it with the calibration
+page. The policies see these same numbers.
+
+Apart from driving, the page only watches. It reads no extra servo
 data, so it does not slow the control loop (publishing a step takes a few
 microseconds; the JSON is built in the web server's thread when the page asks).
 
@@ -45,9 +71,12 @@ arrow keys step a speed up or down and it stays until you change it or press
 | Key | Does |
 |---|---|
 | `g` | get up now (rolls over first if on its back; needs `--getup`, and `--rollover` for its back) |
-| space or `a` | pause / unpause (Xbox A) |
-| `s` | stop: every speed and head position back to 0 |
-| arrows | walk: up/down faster forward/back, left/right turn; posture: head pitch and yaw |
+| `w` `s` | walk: faster forward / backward (each press steps the speed) |
+| `a` `d` | walk: turn left / right |
+| `q` `e` | walk: step sideways left / right |
+| Enter or `0` | stop: every speed and head position back to 0 |
+| space | pause / unpause (Xbox A) |
+| arrows | walk: same as `w` `s` `a` `d`; posture: head pitch and yaw |
 | `[` `]` | walk: sideways; posture: head roll |
 | `i` `k` | neck up / down |
 | `r` / `l` | RB (walk / posture) / LB (sit, get up from sitting, faster gait) |

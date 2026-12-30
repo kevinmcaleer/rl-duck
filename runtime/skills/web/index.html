@@ -42,6 +42,24 @@
       <div id="skill" class="skill">—</div>
       <div id="state" class="dim"></div>
     </div>
+    <div class="card" id="drivecard">
+      <label class="drivetoggle"><input type="checkbox" id="drive"> Drive from this page</label>
+      <div id="driveon" hidden>
+        <div class="keys">
+          <span></span><kbd data-k="w">W</kbd><span></span><kbd data-k="q">Q</kbd><kbd data-k="e">E</kbd>
+          <kbd data-k="a">A</kbd><kbd data-k="s">S</kbd><kbd data-k="d">D</kbd><span></span><span></span>
+        </div>
+        <div class="dim small">Hold W/S to walk, A/D to turn, Q/E to step sideways. Shift: full speed.
+          Let go and it stops.</div>
+        <label class="small">speed <input type="range" id="speed" min="0.2" max="1" step="0.1" value="0.6"> <span id="speedv">60%</span></label>
+        <div class="row">
+          <button id="bpause">Pause / go <small>space</small></button>
+          <button id="bswitch">Walk ⇄ posture <small>R</small></button>
+          <button id="bgetup">Get up <small>G</small></button>
+        </div>
+        <div id="drivemsg" class="small"></div>
+      </div>
+    </div>
     <div class="card">
       <div class="label">Skills loaded</div>
       <div id="chips"></div>
@@ -55,6 +73,10 @@
       <div><div class="label">Feet</div><div id="feet"></div></div>
       <div><div class="label">Control loop</div><div id="loop"></div></div>
       <div><div class="label">Running for</div><div id="uptime"></div></div>
+    </div>
+    <div class="card">
+      <div class="label">Joints: servo reading vs. standing pose</div>
+      <table id="joints"></table>
     </div>
     <div class="card">
       <div class="label">What the skills app printed</div>

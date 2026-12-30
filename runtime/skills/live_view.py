@@ -4,7 +4,12 @@ skills.py starts this with --web (port 8001 by default) and calls publish()
 once per control step. The page polls /api/state a few times a second and
 poses the same 3D model the calibration page uses (runtime/calibrate/web) from
 the joint angles the control loop already read from the servos, tilted by the
-IMU. It only watches: there are no buttons that move the duck.
+IMU.
+
+Driving from the page is off until "Drive from this page" is ticked. Then
+W/S walk forward/back, A/D turn, Q/E step sideways while held, and the page
+sends the keys 10 times a second. If nothing arrives for DRIVE_TIMEOUT
+(released keys, closed tab, lost Wi-Fi) the walk command goes back to 0.
 
 Cost to the control loop: publish() copies a few small arrays and stores them;
 the JSON is built in the web server's own thread, only when the page asks.
@@ -29,10 +34,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 WEB = os.path.join(HERE, "web")
 MODEL_WEB = os.path.join(HERE, "..", "calibrate", "web")  # duck_model.json and three.js
 SHARED = ("/duck_model.json", "/vendor/")
+DRIVE_TIMEOUT = 0.4  # s without a /api/drive message before the page's walk command is dropped
+# Same ranges as the Xbox pad and the terminal keys: forward, sideways, turn.
+DRIVE_RANGE = ((-0.15, 0.15), (-0.2, 0.2), (-1.0, 1.0))
+REQUESTS = ("pause", "switch", "getup")
 
 # What each skill does, for the page.
 SKILL_INFO = {
-    "walk": "Walking: left stick walks, right stick turns",
+    "walk": "Walking: left stick or W/S walks, right stick or A/D turns",
     "posture": "Standing: d-pad sets the height, sticks move the head",
     "sit": "Sitting down",
     "getup": "Getting up",
@@ -84,6 +93,32 @@ class LiveView:
         self.steps = collections.deque(maxlen=100)  # control step times, for the loop rate
         self.overruns = 0
         self.started = time.time()
+        self.drive_cmd = None  # (forward, sideways, turn) in -1..1, from the page
+        self.drive_at = 0.0
+        self.driving = False  # the page's command is in use
+        self.requests = collections.deque(maxlen=5)
+
+    # ------------------------------------------------------------ page controls
+    def set_drive(self, v):
+        v = [max(-1.0, min(1.0, float(x))) for x in v[:3]]
+        self.drive_cmd, self.drive_at = v, time.time()
+
+    def drive(self):
+        """The page's walk command (forward, sideways, turn) scaled like the pad, or None.
+
+        None when no page is driving. Changes between the two are printed.
+        """
+        fresh = self.drive_cmd is not None and time.time() - self.drive_at < DRIVE_TIMEOUT
+        if fresh != self.driving:
+            self.driving = fresh
+            print("Web page is driving" if fresh else "Web page stopped driving: walk command back to 0")
+        if not fresh:
+            return None
+        return [x * abs(r[1] if x >= 0 else r[0]) for x, r in zip(self.drive_cmd, DRIVE_RANGE)]
+
+    def take_request(self):
+        """"pause", "switch" (walk <-> posture) or "getup" from the page, or None."""
+        return self.requests.popleft() if self.requests else None
 
     # ------------------------------------------------------------ control loop side
     def event(self, text):
@@ -113,6 +148,7 @@ class LiveView:
         st = self.latest
         out = {"joint_names": self.joint_names, "skills": self.skills, "info": SKILL_INFO,
                "uptime": time.time() - self.started, "overruns": self.overruns,
+               "driving": self.driving,
                "events": [{"seq": s, "t": t, "text": x} for s, t, x in list(self.events)]}
         steps = list(self.steps)
         out["loop_hz"] = (len(steps) - 1) / (steps[-1] - steps[0]) if len(steps) > 10 and steps[-1] > steps[0] else None
@@ -154,6 +190,25 @@ class LiveView:
                     return
                 return super().do_GET()
 
+            def do_POST(self):
+                n = int(self.headers.get("Content-Length") or 0)
+                try:
+                    req = json.loads(self.rfile.read(n) or b"{}")
+                    if self.path.startswith("/api/drive"):
+                        view.set_drive(req["v"])
+                    elif self.path.startswith("/api/request") and req.get("what") in REQUESTS:
+                        view.requests.append(req["what"])
+                    else:
+                        raise ValueError("unknown request")
+                    code, body = 200, b'{"ok": true}'
+                except Exception as e:  # noqa: BLE001
+                    code, body = 400, json.dumps({"error": str(e)}).encode()
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
         srv = ThreadingHTTPServer(("0.0.0.0", self.port), Handler)
         srv.daemon_threads = True
         threading.Thread(target=srv.serve_forever, daemon=True, name="live-view").start()
@@ -191,12 +246,18 @@ def _demo(port):
         tilt = [0.0, 0.0, 9.81]
         cmds = [0.0] * 7
         feet = [1.0, 1.0]
+        while True:
+            r = lv.take_request()
+            if r is None:
+                break
+            print(f"(demo) page asked: {r}")
+        web = lv.drive()
         if skill == "walk":
             s = math.sin(w * 1.6 * t)
             q[2] += 0.35 * s; q[3] += 0.4 * max(0, s); q[4] -= 0.2 * s
             q[11] += 0.35 * s; q[12] += 0.4 * max(0, -s); q[13] += 0.2 * s
             feet = [1.0 if s < 0.3 else 0.0, 1.0 if s > -0.3 else 0.0]
-            cmds[:3] = [0.15, 0.0, 0.3 * math.sin(w * 0.1 * t)]
+            cmds[:3] = web if web is not None else [0.15, 0.0, 0.3 * math.sin(w * 0.1 * t)]
         elif skill == "posture":
             h = math.sin(w * 0.2 * t)
             cmds[0] = h

@@ -56,3 +56,20 @@ aside { width: 380px; max-width: 45vw; border-left: 1px solid var(--line); backg
   aside { width: auto; max-width: none; border-left: 0; }
   #skillbig { font-size: 32px; }
 }
+.small { font-size: 12px; }
+.drivetoggle { font-weight: 600; cursor: pointer; user-select: none; }
+#drivecard.on { background: #1f2a22; box-shadow: inset 3px 0 0 var(--ok); }
+.keys { display: grid; grid-template-columns: repeat(5, 34px); gap: 4px; margin: 8px 0 6px; }
+kbd { display: inline-flex; align-items: center; justify-content: center; height: 30px; border-radius: 5px;
+  background: #2b303b; border: 1px solid #3a404d; border-bottom-width: 3px; font: 600 13px system-ui; color: var(--dim); }
+kbd.down { background: var(--ok); color: #111; border-color: #2a8a55; }
+.row { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+.row button small { color: var(--dim); margin-left: 4px; }
+#drivemsg { margin-top: 6px; color: var(--warn); }
+#joints { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: 13px; }
+#joints td { padding: 1px 0; }
+#joints td.v { text-align: right; width: 58px; }
+#joints tr.off td { color: var(--warn); }
+#joints tr.bad td { color: var(--bad); font-weight: 600; }
+#joints th { color: var(--dim); font-weight: 400; font-size: 11px; text-align: right; }
+#joints th:first-child { text-align: left; }
