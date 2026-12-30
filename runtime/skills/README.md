@@ -4,6 +4,30 @@
 the Xbox controller: walk, posture (crouch and stand tall), sit and get up.
 Only `--walk` is required; each other skill is there when you pass its ONNX.
 
+## Work on the page without the duck (--sim)
+
+On any computer with Python 3 and numpy (a Mac is fine; no servos, IMU, GPIO,
+runtime or policy files needed):
+
+```
+git clone https://github.com/kevinmcaleer/rl-duck && cd rl-duck   # or git pull
+python3 -m pip install --user numpy                                # once, if missing
+python3 runtime/skills/skills.py --sim
+```
+
+Then open http://localhost:8001. This is the real `skills.py`: the same
+skill switching, buttons, keys, web requests, emergency stop and saved skill
+on/off settings. Only the duck is pretend (`runtime/skills/sim/`): the
+"servos" follow their targets, the IMU says upright, and every skill is loaded
+with made-up motions (no learning, no physics). A Simulation card on the page
+knocks the duck over (face down or on its back) or stands it up, to try the
+fall, roll-over and get-up flow; get-up stands it after 2 s. The terminal keys
+work too when it runs in a terminal. Edit `web/app.js`, `web/index.html` or
+`web/style.css` and reload the page; restart for changes to the Python.
+
+The skill on/off choices go to `~/duck_skills_enabled.json` on that computer,
+not the duck's.
+
 ## One command: every policy in ~/policies
 
 ```

@@ -13,6 +13,7 @@
 <header>
   <h1>Duck skills: live</h1>
   <span id="conn" class="pill">connecting…</span>
+  <span id="simpill" class="pill warn" hidden title="skills.py --sim: pretend servos, IMU and policies">SIMULATED DUCK</span>
   <div class="spacer"></div>
   <label class="toggle"><input type="checkbox" id="tilt" checked> tilt with the IMU</label>
   <label class="toggle"><input type="checkbox" id="ghost"> show targets</label>
@@ -68,6 +69,15 @@
         <div id="posenote" class="dim small"></div>
         <div id="drivemsg" class="small"></div>
       </div>
+    </div>
+    <div class="card" id="simcard" hidden>
+      <div class="label">Simulation (skills.py --sim)</div>
+      <div class="row" style="margin-top:0">
+        <button data-sim="sim_front">Knock over: face down</button>
+        <button data-sim="sim_back">Knock over: on its back</button>
+        <button data-sim="sim_up">Stand it up</button>
+      </div>
+      <div class="dim small">No real duck: made-up motions, to work on the page. Get-up stands it up after 2 s.</div>
     </div>
     <div class="card" id="eyecard">
       <div class="label">Eyes</div>

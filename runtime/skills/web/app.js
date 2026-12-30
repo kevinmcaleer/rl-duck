@@ -360,6 +360,10 @@ $("beyes").addEventListener("click", () => post("api/request", { what: "eyes" })
 $("beyeup").addEventListener("click", () => post("api/request", { what: "eyes_up" }));
 $("beyedown").addEventListener("click", () => post("api/request", { what: "eyes_down" }));
 document.querySelectorAll("#eyecard button").forEach((el) => el.addEventListener("click", () => setTimeout(() => el.blur(), 0)));
+document.querySelectorAll("button[data-sim]").forEach((b) => b.addEventListener("click", () => {
+  post("api/request", { what: b.dataset.sim });
+  setTimeout(() => b.blur(), 0);
+}));
 function renderEyes() {
   const e = state.eyes, el = $("eyelevel");
   el.textContent = !e ? "not used yet" : !e.on ? "off" : e.dimmable ? `on, ${e.level}%` : "on";
@@ -408,6 +412,7 @@ async function poll() {
     renderTilt();
     renderPoseButtons();
     renderEyes();
+    $("simpill").hidden = $("simcard").hidden = !state.sim;
   } catch (e) {
     $("conn").textContent = "skills app not running";
     $("conn").className = "pill bad";

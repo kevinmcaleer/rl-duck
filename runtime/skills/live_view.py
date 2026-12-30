@@ -40,7 +40,8 @@ SHARED = ("/duck_model.json", "/vendor/")
 DRIVE_TIMEOUT = 0.4  # s without a /api/drive message before the page's walk command is dropped
 # Same ranges as the Xbox pad and the terminal keys: forward, sideways, turn.
 DRIVE_RANGE = ((-0.15, 0.15), (-0.2, 0.2), (-1.0, 1.0))
-REQUESTS = ("pause", "switch", "getup", "stand", "crouch", "sit", "eyes", "eyes_up", "eyes_down")
+REQUESTS = ("pause", "switch", "getup", "stand", "crouch", "sit", "eyes", "eyes_up", "eyes_down",
+            "sim_front", "sim_back", "sim_up")
 TILT_STEPS = 250  # control steps of roll/pitch kept for the average (5 s at 50 Hz)
 ESTOP_BACKUP = 0.3  # s: if the control loop hasn't cut torque by then, the web thread does
 
@@ -104,6 +105,7 @@ class LiveView:
         self.driving = False  # the page's command is in use
         self.requests = collections.deque(maxlen=5)
         self.disabled = []  # loaded skills turned off on the page
+        self.sim = False  # skills.py --sim: no real duck
         self.eyes = None  # {"on", "level", "dimmable"} once the eyes have been used
         self.estop_requested = False
         self.estop_done = False
@@ -176,7 +178,7 @@ class LiveView:
         out = {"joint_names": self.joint_names, "skills": self.skills, "info": SKILL_INFO,
                "uptime": time.time() - self.started, "overruns": self.overruns,
                "driving": self.driving, "estop": self.estop_requested, "estop_done": self.estop_done,
-               "eyes": self.eyes, "disabled": list(self.disabled),
+               "eyes": self.eyes, "disabled": list(self.disabled), "sim": self.sim,
                "events": [{"seq": s, "t": t, "text": x} for s, t, x in list(self.events)]}
         tilt = list(self.tilt)
         if len(tilt) > 10:

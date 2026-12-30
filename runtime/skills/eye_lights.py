@@ -12,6 +12,7 @@ duck_config.json), skills.py stops them before taking the pins.
 Try it on the Pi:  python eye_lights.py   (fades up and down, then off)
 """
 
+import os
 import time
 
 LEFT_EYE_GPIO = 24
@@ -29,6 +30,9 @@ class EyeLights:
         self.kind = None
         self._h = None
         self._leds = []
+        if os.environ.get("DUCK_SIM"):  # skills.py --sim: no GPIO, just remember the state
+            self.kind = "sim"
+            return
         try:
             import lgpio
 
@@ -61,7 +65,7 @@ class EyeLights:
 
     @property
     def dimmable(self):
-        return self.kind in ("lgpio", "gpiozero")
+        return self.kind in ("lgpio", "gpiozero", "sim")
 
     def _apply(self):
         duty = self.level if self.on else 0
@@ -81,6 +85,7 @@ class EyeLights:
         elif self.kind == "onoff":
             for p in self._leds:
                 p.value = duty > 0
+        # "sim": nothing to drive
 
     def toggle(self):
         self.on = not self.on
@@ -106,7 +111,7 @@ class EyeLights:
                 for pin in (LEFT_EYE_GPIO, RIGHT_EYE_GPIO):
                     self._lg.gpio_free(self._h, pin)
                 self._lg.gpiochip_close(self._h)
-            else:
+            elif self.kind != "sim":
                 for p in self._leds:
                     (p.close if self.kind == "gpiozero" else p.deinit)()
         except Exception:  # noqa: BLE001
