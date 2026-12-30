@@ -1,5 +1,13 @@
 # Duck camera: flash the eyes and take a photo
 
+`camera_server.py` is the camera for the iPad remote (live feed, photos, video,
+face follow); `skills.py` starts it. See "iPad remote" in `../skills/README.md`.
+Only one program can use the camera, so close the iPad page before running
+`duck_snap.py`. `face_detection_yunet_2023mar.onnx` is the YuNet face detector
+from [opencv_zoo](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet)
+(MIT licence), used with OpenCV 4.8 or newer; older versions use OpenCV's own
+Haar cascade.
+
 `duck_snap.py` blinks the duck's eye LEDs (GPIO24 left, GPIO23 right, the same
 pins `mini_bdx_runtime/eyes.py` uses), then takes a photo with `rpicam-still`
 rotates it 90° clockwise (uses Pillow; `pip install pillow` if missing) and saves it as `~/pictures/duck_YYYYMMDD_HHMMSS_ffffff.jpg`.

@@ -42,6 +42,9 @@ class EyeLights:
         self.blink = False  # the blinking animation
         self.blinks = 0  # counts blinks, so the web page can blink its model in step
         self._closed = False
+        self._flash = None  # brightness while flashing for a photo
+        self._flashing = False
+        self.flashes = 0  # counts flashes, for the page
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread = None
@@ -88,6 +91,8 @@ class EyeLights:
 
     def _apply_locked(self):
         duty = self.level if self.on and not self._closed else 0
+        if self._flash is not None:
+            duty = self._flash
         if self.kind == "lgpio":
             for pin in (LEFT_EYE_GPIO, RIGHT_EYE_GPIO):
                 if duty >= 100:
@@ -141,6 +146,30 @@ class EyeLights:
         finally:
             self._closed = False
 
+    def flash(self, times=2, period=0.12):
+        """Full-brightness blinks for a photo, then back as they were."""
+        if self._flashing:
+            return
+        self._flashing = True
+
+        def run():
+            try:
+                for i in range(2 * times):
+                    self._flash = 0 if i % 2 else 100
+                    self.flashes += i % 2 == 0
+                    self._apply()
+                    time.sleep(period)
+            except Exception as err:  # noqa: BLE001
+                print(f"Eyes: flash stopped: {err}")
+            finally:
+                self._flash = None
+                self._flashing = False
+                try:
+                    self._apply()
+                except Exception:  # noqa: BLE001
+                    pass
+        threading.Thread(target=run, daemon=True).start()
+
     def step(self, d):
         """d = +1 brighter, -1 dimmer. Turns the eyes on if they were off."""
         if not self.on:
@@ -152,7 +181,7 @@ class EyeLights:
 
     def state(self):
         return {"on": self.on, "level": self.level, "dimmable": self.dimmable,
-                "blink": self.blink, "blinks": self.blinks}
+                "blink": self.blink, "blinks": self.blinks, "flashes": self.flashes}
 
     def close(self):
         self.on = False
