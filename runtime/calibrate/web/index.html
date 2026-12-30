@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Duck motor calibration</title>
+<link rel="stylesheet" href="style.css">
+<script type="importmap">
+  { "imports": { "three": "./vendor/three.module.min.js" } }
+</script>
+</head>
+<body>
+<header>
+  <h1>Duck motor calibration</h1>
+  <span id="conn" class="pill">connecting…</span>
+  <span id="dirty" class="pill warn" hidden>unsaved changes</span>
+  <div class="spacer"></div>
+  <label class="toggle"><input type="checkbox" id="ghost" checked> ghost at zero pose</label>
+  <label class="toggle"><input type="checkbox" id="arcs" checked> range arcs</label>
+  <button id="save">Save offsets &amp; limits</button>
+  <button id="hw">Write limits to servos…</button>
+  <button id="limp" class="danger" title="Esc">ALL LIMP (Esc)</button>
+</header>
+<main>
+  <section id="view">
+    <canvas id="c"></canvas>
+    <div id="legend">
+      <div><i class="sw real"></i> real duck (from the servos)</div>
+      <div><i class="sw ghost"></i> zero pose: line the real joint up with this</div>
+      <div><i class="sw sel"></i> selected joint &middot; <i class="sw arc"></i> safe range &middot; <i class="sw stop"></i> end stops</div>
+      <div class="hint">Drag to orbit, scroll to zoom, right-drag to pan. Click a part to select its joint.</div>
+    </div>
+    <div id="views">
+      <button data-view="front">Front</button><button data-view="side">Side</button>
+      <button data-view="back">Back</button><button data-view="top">Top</button>
+    </div>
+  </section>
+  <aside>
+    <div id="list"></div>
+    <div id="detail"></div>
+    <div id="events"></div>
+  </aside>
+</main>
+<dialog id="hwdlg">
+  <h2>Write safe limits into the servos</h2>
+  <p>Each servo keeps a min and max position in its own memory and refuses to go past them,
+  whatever program drives it (walk, skills, a test script). This writes your saved safe range
+  for every joint. It uses the <b>saved</b> offsets, so save first.</p>
+  <p>If you change offsets later, write the limits again. <b>Clear</b> puts every servo back to its full range.</p>
+  <table id="hwtable"></table>
+  <div class="row">
+    <button id="hwgo">Write limits</button>
+    <button id="hwclear">Clear limits (full range)</button>
+    <button id="hwcancel">Cancel</button>
+  </div>
+</dialog>
+<script type="module" src="app.js"></script>
+</body>
+</html>
