@@ -85,6 +85,7 @@ Tick **Drive from this page**, then hold the keys:
 | `1` `2` `3` | stand / crouch / sit (also buttons) |
 | `L` | eyes on / off (works without ticking Drive) |
 | `+` / `-` | eyes brighter / dimmer (works without ticking Drive) |
+| `B` | eyes blinking on / off, as does tapping an eye on the 3D duck (works without ticking Drive) |
 
 **Stand, crouch, sit.** Stand and crouch go to the posture skill and ease the
 height to normal (0) or fully down (-1); from sitting they get up first (needs
@@ -101,6 +102,13 @@ safe fall go limp and wait to be stood up (sit gets up first if get-up is on).
 Walk is always on. The choice is saved in `~/duck_skills_enabled.json` and
 applied at the next start; a skill only shows here if it was loaded, so load
 them all (`duck-skills`) and turn off what you don't want.
+
+**Eyes on the 3D duck.** The model has eyes drawn on its face (placed from
+`left_eye.stl` / `right_eye.stl`), which light up, dim and blink with the real
+ones. Click or tap an eye to switch blinking on or off; dragging across it still
+turns the view. Blinking works like the runtime's `eyes.py`: dark for 0.1 s
+every 1 to 4 s, from a small thread that doesn't slow the control loop. Turning
+blinking on also turns the eyes on.
 
 **Eyes.** The Eyes card turns the eye LEDs (GPIO24 left, GPIO23 right) on and
 off and steps the brightness (5 to 100%, starts at 35%). Dimming is PWM from
@@ -162,6 +170,7 @@ arrow keys step a speed up or down and it stays until you change it or press
 | `1` `2` `3` | stand / crouch / sit (needs `--posture`, and `--sit` for sit) |
 | `o` | eyes on / off |
 | `>` `<` | eyes brighter / dimmer (`+` `-` stay the d-pad) |
+| `n` | eyes blinking on / off (`b` is the B button here) |
 | `g` | get up now (rolls over first if on its back; needs `--getup`, and `--rollover` for its back) |
 | `w` `s` | walk: faster forward / backward (each press steps the speed) |
 | `a` `d` | walk: turn left / right |

@@ -578,7 +578,7 @@ class Skills(RLWalk):
         return False
 
     def eye_request(self, what):
-        """Eyes on/off, brighter, dimmer (web page and terminal)."""
+        """Eyes on/off, blinking on/off, brighter, dimmer (web page and terminal)."""
         if self.eye_lights is None:
             if getattr(self.duck_config, "eyes", False) and getattr(self, "eyes", None) is not None:
                 # The runtime's blinking eyes hold the same pins: stop them first.
@@ -597,11 +597,14 @@ class Skills(RLWalk):
         el = self.eye_lights
         if what == "eyes":
             el.toggle()
+        elif what == "eyes_blink":
+            el.toggle_blink()
         else:
             el.step(1 if what == "eyes_up" else -1)
-        print(f"Eyes {'on' if el.on else 'off'}" + (f", brightness {el.level}%" if el.on and el.dimmable else ""))
+        print(f"Eyes {'on' if el.on else 'off'}" + (f", brightness {el.level}%" if el.on and el.dimmable else "")
+              + (", blinking" if el.on and el.blink else ""))
         if self.live is not None:
-            self.live.eyes = el.state()
+            self.live.eye_lights = el
 
     def handle_request(self):
         """Keyboard and web page actions (no Xbox button for these). True if it switched."""
@@ -629,7 +632,7 @@ class Skills(RLWalk):
             return False
         if isinstance(req, tuple) and req[0] in ("enable", "disable"):
             return self.set_skill_enabled(req[1], req[0] == "enable")
-        if req in ("eyes", "eyes_up", "eyes_down"):
+        if req in ("eyes", "eyes_up", "eyes_down", "eyes_blink"):
             self.eye_request(req)
             return False
         if self.limp_since is not None and req in ("stand", "crouch", "sit", "switch"):

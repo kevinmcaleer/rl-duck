@@ -28,6 +28,7 @@ import collections
 import json
 import math
 import os
+import random
 import sys
 import threading
 import time
@@ -41,7 +42,7 @@ DRIVE_TIMEOUT = 0.4  # s without a /api/drive message before the page's walk com
 # Same ranges as the Xbox pad and the terminal keys: forward, sideways, turn.
 DRIVE_RANGE = ((-0.15, 0.15), (-0.2, 0.2), (-1.0, 1.0))
 REQUESTS = ("pause", "switch", "getup", "stand", "crouch", "sit", "eyes", "eyes_up", "eyes_down",
-            "sim_front", "sim_back", "sim_up")
+            "eyes_blink", "sim_front", "sim_back", "sim_up")
 TILT_STEPS = 250  # control steps of roll/pitch kept for the average (5 s at 50 Hz)
 ESTOP_BACKUP = 0.3  # s: if the control loop hasn't cut torque by then, the web thread does
 
@@ -106,7 +107,8 @@ class LiveView:
         self.requests = collections.deque(maxlen=5)
         self.disabled = []  # loaded skills turned off on the page
         self.sim = False  # skills.py --sim: no real duck
-        self.eyes = None  # {"on", "level", "dimmable"} once the eyes have been used
+        self.eyes = None  # {"on", "level", "dimmable", "blink", "blinks"} once the eyes have been used
+        self.eye_lights = None  # skills.py's EyeLights: read live, so blinks show as they happen
         self.estop_requested = False
         self.estop_done = False
         self.on_estop = None  # called from the web thread if the loop doesn't act in time
@@ -178,7 +180,7 @@ class LiveView:
         out = {"joint_names": self.joint_names, "skills": self.skills, "info": SKILL_INFO,
                "uptime": time.time() - self.started, "overruns": self.overruns,
                "driving": self.driving, "estop": self.estop_requested, "estop_done": self.estop_done,
-               "eyes": self.eyes, "disabled": list(self.disabled), "sim": self.sim,
+               "eyes": self.eye_lights.state() if self.eye_lights is not None else self.eyes, "disabled": list(self.disabled), "sim": self.sim,
                "events": [{"seq": s, "t": t, "text": x} for s, t, x in list(self.events)]}
         tilt = list(self.tilt)
         if len(tilt) > 10:
@@ -301,14 +303,19 @@ def _demo(port):
                     lv.disabled = [k for k in lv.disabled if k != r[1]] + ([r[1]] if r[0] == "disable" else [])
                 continue
             if r.startswith("eyes"):
-                e = lv.eyes or {"on": False, "level": 35, "dimmable": True}
+                e = lv.eyes or {"on": False, "level": 35, "dimmable": True, "blink": False, "blinks": 0}
                 if r == "eyes":
                     e["on"] = not e["on"]
+                elif r == "eyes_blink":
+                    e["blink"] = not e["blink"]
+                    e["on"] = e["on"] or e["blink"]
                 elif not e["on"]:
                     e["on"] = True
                 else:
                     e["level"] = max(5, min(100, e["level"] + (15 if r == "eyes_up" else -15)))
                 lv.eyes = e
+        if lv.eyes and lv.eyes["blink"] and random.random() < 0.025:  # about every 2 s
+            lv.eyes["blinks"] += 1
         web = lv.drive()
         if lv.estop_requested:
             if not lv.estop_done:
