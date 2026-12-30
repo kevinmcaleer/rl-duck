@@ -22,10 +22,19 @@ Controls
                   get-up policy and then goes back to what it was doing.
                   With --rollover too, if it landed on its back (IMU accel x
                   pointing up) it rolls over first, then gets up
-    Safe fall     with --safefall, if the duck tips past ~25 degrees while
+    Limp fall     (default, --fall limp) if the duck tips past ~25 degrees while
                   turning over faster than 1 rad/s when walking or in posture,
-                  it runs the safe-fall policy for 1.5 s (head kept off the
-                  floor, fall slowed), then gets up as above
+                  every servo goes limp (torque off), so the fall pulls no
+                  current and nothing fights the floor. Once it has lain still
+                  for LIMP_STILL_SECONDS the torque comes back where the joints
+                  are and it gets up as above. Without --getup it stays limp and
+                  paused: stand it up and press A (it eases to the start pose).
+    Safe fall     with --safefall and --fall safefall, it runs the safe-fall
+                  policy for 1.5 s instead (head kept off the floor, fall
+                  slowed), then gets up as above
+    Bus errors    after BUS_FAIL_STEPS failed servo reads in a row ("Parsing
+                  error", timeouts) it pauses holding its pose, asks each servo
+                  on its own and prints which ones don't answer. A goes on.
     Gestures      with --express, in posture: Y nod, B wiggle dance,
                   X look around (B and X keep their sound and projector jobs
                   in the walk)
@@ -112,6 +121,11 @@ UP_SECONDS = 1.0  # ... for this long
 GETUP_MIN_SECONDS = 2.0  # and has run at least this long
 RECOVERY_TIMEOUT = 8.0  # s: roll-over or get-up that hasn't finished by then has failed
 RECOVERY_TRIES = 2  # failed recoveries in a row before it stops and pauses
+LIMP_STILL_RATE = 0.5  # rad/s: gyro below this counts as lying still after a limp fall
+LIMP_STILL_SECONDS = 0.5  # ... for this long, then torque back on and get up
+LIMP_MIN_SECONDS = 0.5  # stay limp at least this long
+LIMP_MAX_SECONDS = 5.0  # get up anyway after this long, still or not
+BUS_FAIL_STEPS = 5  # failed servo reads in a row before it stops and checks each servo
 EXPECTED_IMU_REMAP = "0,1,0, 1,0,0, 0,0,-1"  # Kev's duck (rl-duck runtime/bno085)
 
 
@@ -147,7 +161,7 @@ class Skills(RLWalk):
     def __init__(
         self, walk_onnx, posture_onnx=None, sit_onnx=None, getup_onnx=None, rollover_onnx=None,
         safefall_onnx=None, express_onnx=None, lookat_onnx=None, oneleg_onnx=None,
-        jump_onnx=None, **kwargs,
+        jump_onnx=None, fall="limp", **kwargs,
     ):
         super().__init__(walk_onnx, commands=True, **kwargs)
         self.policies = {"walk": self.policy}
@@ -183,6 +197,11 @@ class Skills(RLWalk):
         self.live = None  # LiveView when the web page is on (--web)
         self.web_driving = False
         self.estopped = False
+        self.fall = fall  # "limp", "safefall" or "none": what happens when a fall starts
+        self.limp_since = None  # time the servos went limp for a fall, None = torque on
+        self.still_for = 0.0
+        self.limp_waiting = False  # limp with no get-up: waiting for A once stood up
+        self.bus_failures = 0  # failed servo reads in a row
         self.height_target = None  # stand / crouch: height eases to this at HEIGHT_RATE
         self.eye_lights = None  # EyeLights, made on the first eye request
         self.sit_at = None  # time to sit, after a short spell in posture (sit asked while walking)
@@ -199,6 +218,8 @@ class Skills(RLWalk):
         if new is None:
             cycle = [k for k in ("walk", "posture", "lookat") if k in self.policies]
             new = cycle[(cycle.index(self.skill) + 1) % len(cycle)]
+        if self.limp_since is not None:
+            self.torque_back_on()
         pad = self.xbox_controller
         if new in ("posture", "lookat") and self.skill == "walk":
             # Posture uses the head-mode stick mapping for the head.
@@ -235,24 +256,30 @@ class Skills(RLWalk):
         time.sleep(SWITCH_PAUSE)
 
     def check_fall_and_rise(self, gyro, accel, dt):
-        """Safe fall and auto get-up: watch the IMU and switch skills. True if switched."""
-        if "getup" not in self.policies:
-            return False
+        """Limp or safe fall and auto get-up: watch the IMU and switch skills. True if switched."""
         norm = np.linalg.norm(accel)
         if norm < 1e-3:
             return False
         upright = accel[2] / norm
         on_back = accel[0] / norm  # +1 when the forward axis points up
         standing = ("walk", "posture", "express", "lookat", "oneleg", "jump")
-        if self.skill in standing and "safefall" in self.policies:
+        if self.limp_since is not None:
+            return self.limp_step(gyro, on_back, dt)
+        safefall = self.fall == "safefall" and "safefall" in self.policies
+        if self.skill in standing and (self.fall == "limp" or safefall):
             tipping = upright < TIP_UPRIGHTNESS and np.linalg.norm(gyro) > TIP_RATE
             self.tipping_for = self.tipping_for + 1 if tipping else 0
             if self.tipping_for >= TIP_STEPS:
-                print("Falling: safe fall")
                 self.after_getup = "walk" if self.skill == "walk" else "posture"
                 self.gesture = None
-                self.switch_skill("safefall")
+                if self.fall == "limp":
+                    self.go_limp()
+                else:
+                    print("Falling: safe fall")
+                    self.switch_skill("safefall")
                 return True
+        if "getup" not in self.policies:
+            return False
         if self.skill == "safefall":
             if time.time() - self.skill_started < SAFEFALL_SECONDS:
                 return False
@@ -310,6 +337,90 @@ class Skills(RLWalk):
                 self.switch_skill(nxt)
                 return True
         return False
+
+    def go_limp(self):
+        """A fall has started: torque off on every servo until the duck lies still."""
+        print("Falling: going limp")
+        try:
+            self.hwi.turn_off()
+        except Exception as e:  # noqa: BLE001
+            print(f"Going limp: torque off failed: {e}")
+        self.limp_since = time.time()
+        self.still_for = 0.0
+        self.tipping_for = 0
+        self.fallen_for = 0.0
+
+    def limp_step(self, gyro, on_back, dt):
+        """While limp: wait until it lies still, then get up. Always True (no policy step)."""
+        time.sleep(dt)  # no policy step while limp: keep the loop at the control rate
+        lying = time.time() - self.limp_since
+        self.still_for = self.still_for + dt if np.linalg.norm(gyro) < LIMP_STILL_RATE else 0.0
+        if self.estopped or self.paused:
+            return True
+        settled = self.still_for >= LIMP_STILL_SECONDS and lying >= LIMP_MIN_SECONDS
+        if not (settled or lying >= LIMP_MAX_SECONDS):
+            return True
+        if "getup" not in self.policies:
+            print("Lying still. No get-up policy: stand it up and press A or space (it eases to the start pose)")
+            self.paused = True
+            self.limp_waiting = True
+            return True
+        self.failed_recoveries = 0
+        if on_back > ON_BACK and "rollover" in self.policies:
+            print("Lying still: on its back, rolling over")
+            self.switch_skill("rollover")  # switch_skill turns the torque back on
+        else:
+            print("Lying still: getting up")
+            self.switch_skill("getup")
+        return True
+
+    def torque_back_on(self, ease=False):
+        """End a limp fall: torque back on, holding the joints where they are now.
+
+        With ease, the start-up routine instead: low stiffness, move to the start
+        pose, full stiffness (about 2 s; for when it has been stood back up).
+        """
+        self.limp_since = None
+        self.limp_waiting = False
+        if self.estopped:
+            return
+        try:
+            if ease:
+                self.hwi.turn_on()
+            else:
+                pos = self.hwi.get_present_positions()
+                if pos is not None:
+                    self.hwi.set_position_all(make_action_dict(pos, list(self.hwi.joints.keys())))
+                self.hwi.io.enable_torque(list(self.hwi.joints.values()))
+            print("Torque back on")
+        except Exception as e:  # noqa: BLE001
+            print(f"Torque back on failed: {e}")
+
+    def bus_fault(self):
+        """The servo reads keep failing: hold the pose, pause and say which servos don't answer."""
+        print(f"SERVO BUS: {self.bus_failures} failed reads in a row. Pausing, holding the pose.")
+        self.paused = True
+        silent = []
+        for name, sid in self.hwi.joints.items():
+            ok = 0
+            err = ""
+            for _ in range(3):
+                try:
+                    self.hwi.io.read_present_position([sid])
+                    ok += 1
+                except Exception as e:  # noqa: BLE001
+                    err = str(e)
+            if ok < 3:
+                silent.append(f"{name} (ID {sid}): {3 - ok}/3 failed, {err}")
+        if silent:
+            print("  Servos with failed replies when asked on their own:")
+            for line in silent:
+                print("   ", line)
+            print("  Check those plugs and the cable runs between them and the servo board.")
+        else:
+            print("  Every servo answers when asked on its own now. A short supply dip")
+            print("  (battery sag under load) fits that better than a loose plug.")
+        print("  Press A or space (terminal or web page) to go on.")
 
     def emergency_stop(self):
         """Torque off on every servo (the duck goes limp) and stay paused until restarted."""
@@ -418,7 +529,7 @@ class Skills(RLWalk):
                 self.paused = not self.paused
                 print("PAUSE (web page)" if self.paused else "UNPAUSE (web page)")
                 return False
-            if req == "switch":
+            if req == "switch" and self.limp_since is None:
                 if "posture" in self.policies and self.skill in ("walk", "posture", "lookat"):
                     self.switch_skill()
                     return True
@@ -427,6 +538,12 @@ class Skills(RLWalk):
                 return False
         if req in ("eyes", "eyes_up", "eyes_down"):
             self.eye_request(req)
+            return False
+        if self.limp_since is not None and req in ("stand", "crouch", "sit", "switch"):
+            if self.limp_waiting:
+                print(f"Can't {req} while limp: stand it up and press A or space first")
+            else:
+                print(f"Can't {req} while limp after a fall: it gets up by itself once still (g gets up now)")
             return False
         if req in ("stand", "crouch", "sit"):
             return self.pose_request(req)
@@ -468,6 +585,28 @@ class Skills(RLWalk):
                 )
                 b = self.buttons
                 if self.handle_request():
+                    continue
+                if self.limp_since is not None:
+                    # Limp after a fall: only A / space, the e-stop and get-up (g) act.
+                    if b.A.triggered:
+                        self.paused = not self.paused
+                        print("PAUSE" if self.paused else "UNPAUSE")
+                    if self.estopped:
+                        self.paused = True
+                    if self.paused:
+                        self.publish()
+                        time.sleep(0.1)
+                        continue
+                    if self.limp_waiting:
+                        # Unpaused after a limp fall with no get-up: it has been stood up.
+                        self.torque_back_on(ease=True)
+                        self.switch_skill(self.after_getup)
+                        continue
+                    obs = self.get_obs()
+                    if obs is None:
+                        time.sleep(dt)
+                    else:
+                        self.check_fall_and_rise(obs[0:3], obs[3:6], dt)
                     continue
 
                 if b.RB.triggered and "posture" in self.policies and self.skill in ("walk", "posture", "lookat"):
@@ -590,7 +729,12 @@ class Skills(RLWalk):
                     self.imitation_phase = np.array([1.0, 0.0])
                 obs = self.get_obs()
                 if obs is None:
+                    self.bus_failures += 1
+                    if self.bus_failures >= BUS_FAIL_STEPS:
+                        self.bus_fault()
+                        self.bus_failures = 0
                     continue
+                self.bus_failures = 0
                 if self.check_fall_and_rise(obs[0:3], obs[3:6], dt):
                     continue
                 if self.skill == "walk":  # same order as v2_rl_walk_mujoco.py
@@ -652,6 +796,30 @@ class Skills(RLWalk):
         print("TURNING OFF")
 
 
+def make_skills(a):
+    """The Skills app from the parsed arguments (this talks to the servos)."""
+    return Skills(
+        a.walk,
+        a.posture,
+        a.sit,
+        a.getup,
+        a.rollover,
+        a.safefall,
+        a.express,
+        a.lookat,
+        a.oneleg,
+        a.jump,
+        fall=a.fall,
+        duck_config_path=a.duck_config_path,
+        action_scale=a.action_scale,
+        pid=[a.p, a.i, a.d],
+        control_freq=a.control_freq,
+        pitch_bias=a.pitch_bias,
+        save_obs=a.save_obs,
+        cutoff_frequency=a.cutoff_frequency,
+    )
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--walk", required=True, help="walk ONNX")
@@ -661,7 +829,10 @@ def main():
     p.add_argument("--rollover", default=None, help="roll-over ONNX (used when it lands on its back)")
     p.add_argument("--walk_ref", default=None,
                    help="reference file the walk was trained with (bigstep: polynomial_coefficients_bigstep.pkl)")
-    p.add_argument("--safefall", default=None, help="safe-fall ONNX (runs when a fall starts)")
+    p.add_argument("--safefall", default=None, help="safe-fall ONNX (runs when a fall starts with --fall safefall)")
+    p.add_argument("--fall", choices=("limp", "safefall", "none"), default="limp",
+                   help="when a fall starts: limp = torque off until it lies still, then get up "
+                        "(default); safefall = run the --safefall policy; none = keep the current policy")
     p.add_argument("--express", default=None, help="expressive gestures ONNX (Y/B/X in posture)")
     p.add_argument("--lookat", default=None, help="look-at ONNX (RB cycles to it after posture)")
     p.add_argument("--oneleg", default=None, help="one-leg ONNX (d-pad left/right in posture)")
@@ -680,30 +851,24 @@ def main():
     p.add_argument("--keyboard", action="store_true",
                    help="drive from this terminal even if an Xbox pad is connected")
     a = p.parse_args()
+    if a.fall == "safefall" and not a.safefall:
+        p.error("--fall safefall needs --safefall <onnx>")
+    if a.safefall and a.fall != "safefall":
+        print(f"Note: --safefall is loaded but --fall is {a.fall}; add --fall safefall to use it")
     if a.keyboard or not have_joystick():
         if not a.keyboard:
             print("No Xbox pad found: using keyboard control in this terminal")
         # RLWalk makes its controller from this name when it starts.
         v2_rl_walk_mujoco.XBoxController = KeyboardController
-    duck = Skills(
-        a.walk,
-        a.posture,
-        a.sit,
-        a.getup,
-        a.rollover,
-        a.safefall,
-        a.express,
-        a.lookat,
-        a.oneleg,
-        a.jump,
-        duck_config_path=a.duck_config_path,
-        action_scale=a.action_scale,
-        pid=[a.p, a.i, a.d],
-        control_freq=a.control_freq,
-        pitch_bias=a.pitch_bias,
-        save_obs=a.save_obs,
-        cutoff_frequency=a.cutoff_frequency,
-    )
+    try:
+        duck = make_skills(a)
+    except OSError as e:  # rustypot: "Parsing error", timeouts, ... before the first step
+        print(f"\nThe servos didn't answer while starting up: {e}")
+        import bus_check
+
+        bus_check.check()
+        print("Then run skills.py again.")
+        sys.exit(1)
     if a.web:
         names = [n for n in duck.hwi.joints if "antenna" not in n]
         duck.live = LiveView(names, list(duck.policies), a.web)
