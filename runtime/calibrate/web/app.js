@@ -334,12 +334,19 @@ async function poll() {
 }
 
 // ---------------------------------------------------------------- panel
+// Each row: name, angle, torque switch, zero buttons; then MIN field, slider, MAX field.
+// The selected row also opens its extra controls underneath.
+function scale(j) {
+  const a = Math.min(j.model_range[0], j.limits[0], j.q ?? 0, j.goal ?? 0) - 0.05;
+  const b = Math.max(j.model_range[1], j.limits[1], j.q ?? 0, j.goal ?? 0) + 0.05;
+  return [a, b];
+}
 function bar(j) {
-  const [a, b] = [Math.min(j.model_range[0], j.limits[0], j.q ?? 0) - 0.1, Math.max(j.model_range[1], j.limits[1], j.q ?? 0) + 0.1];
-  const x = (v) => (((v - a) / (b - a)) * 100).toFixed(1) + "%";
+  const [a, b] = scale(j);
+  const x = (v) => (((v - a) / (b - a)) * 100).toFixed(2) + "%";
   let h = `<div class="bar"><div class="safe" style="left:${x(j.limits[0])};right:calc(100% - ${x(j.limits[1])})"></div>`;
   h += `<div class="zero" style="left:${x(0)}"></div>`;
-  for (const w of ["min", "max"]) if (j.stops[w] != null) h += `<div class="stop" style="left:${x(j.stops[w])}"></div>`;
+  if (j.held && j.goal != null) h += `<div class="goal" style="left:${x(j.goal)}"></div>`;
   if (j.q != null) h += `<div class="pos" style="left:calc(${x(j.q)} - 1px)"></div>`;
   return h + "</div>";
 }
@@ -351,137 +358,128 @@ function rowClass(j) {
   return "";
 }
 
+const ROW = (n, id) => `<div class="joint" data-j="${n}">
+  <div class="r1"><span class="id">${id}</span><span class="name">${nice(n)}</span><span class="deg"></span>
+    <button class="tq" title="Torque on (hold here) / off (limp)"><i></i><span></span></button>
+    <span class="zbtns"><button class="z-set" title="SET ZERO: call where this servo is now 0° (limp only, can be undone)">set 0</button><button class="z-undo" title="Undo: put back the saved zero">undo</button><button class="z-go" title="GO TO 0°: torque on and move slowly to 0°">→ 0°</button></span></div>
+  <div class="r2">
+    <span class="lim"><b>MIN</b><input class="in-min" type="number" step="0.5" title="MIN in degrees: type a value and press Enter"><button class="h-min" title="Set MIN to where the servo is now">here</button></span>
+    <div class="barbox" title="With torque on, drag to move this servo"></div>
+    <span class="lim"><b>MAX</b><input class="in-max" type="number" step="0.5" title="MAX in degrees: type a value and press Enter"><button class="h-max" title="Set MAX to where the servo is now">here</button></span>
+  </div>
+  <div class="extra">
+    <div class="xrow"><span class="xl">Fine-tune zero</span>
+      <button data-n="-0.0175">−1°</button><button data-n="-0.0035">−0.2°</button><button data-n="0.0035">+0.2°</button><button data-n="0.0175">+1°</button>
+      <button class="x-undo">undo zero</button></div>
+    <div class="xrow"><span class="xl">Limits</span>
+      <button class="lock x-lock">Lock into servo</button><span class="x-tag"></span><button class="x-clear">Clear MIN/MAX</button>
+      <span class="xdim">cushion <input class="x-margin" type="number" min="0" max="20" step="1">° (all joints)</span></div>
+    <div class="xrow xdim x-read"></div>
+    <div class="xrow xdim">Check: moving it by hand should move the same part on screen the same way. If not, the servo ID or wiring is wrong.</div>
+  </div>
+</div>`;
+
+let drag = null, lastMove = 0;
+function buildList(by) {
+  const list = document.getElementById("list");
+  list.innerHTML = GROUPS.map(([g, names]) => `<div class="group">${g}</div>` + names.map((n) => ROW(n, by[n].id)).join("")).join("");
+  const jointOf = (el) => el.closest(".joint").dataset.j;
+  const cur = (n) => state.joints.find((x) => x.name === n);
+  list.addEventListener("pointerdown", (e) => {
+    const t = e.target;
+    const row = t.closest(".joint");
+    if (!row) return;
+    const n = row.dataset.j;
+    const btn = t.closest("button");
+    if (btn) {
+      e.stopPropagation();
+      if (btn.matches(".z-set")) api("zero", { joint: n });
+      else if (btn.matches(".z-undo, .x-undo")) api("revert", { joint: n });
+      else if (btn.matches(".z-go")) api("goto_zero", { joint: n });
+      else if (btn.matches(".tq")) api(cur(n).held ? "release" : "hold", { joint: n });
+      else if (btn.matches(".h-min")) api("stop", { joint: n, which: "min" });
+      else if (btn.matches(".h-max")) api("stop", { joint: n, which: "max" });
+      else if (btn.matches(".x-lock")) api("lock_joint", { joint: n });
+      else if (btn.matches(".x-clear")) api("clear_stops", { joint: n });
+      else if (btn.dataset.n) api("nudge", { joint: n, delta: +btn.dataset.n });
+      return;
+    }
+    const onBar = !!t.closest(".barbox");  // look before select() redraws the bar
+    if (n !== selected) select(n);
+    if (onBar) {
+      const bb = row.querySelector(".barbox");
+      if (!cur(n).held) { toast(`Turn ${nice(n)}'s torque on to move it with the slider.`); return; }
+      drag = { n, bb };
+      bb.setPointerCapture(e.pointerId);
+      slideTo(e, true);
+    }
+  });
+  list.addEventListener("pointermove", (e) => { if (drag) slideTo(e, false); });
+  list.addEventListener("pointerup", (e) => { if (drag) { slideTo(e, true); drag = null; } });
+  list.addEventListener("change", (e) => {
+    const t = e.target;
+    if (t.matches(".in-min, .in-max")) {
+      if (t.value === "") return;
+      api("set_limit", { joint: jointOf(t), which: t.matches(".in-min") ? "min" : "max", deg: +t.value });
+      t.blur();
+    } else if (t.matches(".x-margin")) api("margin", { deg: +t.value });
+  });
+}
+
+function slideTo(e, force) {
+  const j = state.joints.find((x) => x.name === drag.n);
+  const r = drag.bb.getBoundingClientRect();
+  const [a, b] = scale(j);
+  const v = a + Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)) * (b - a);
+  const target = Math.min(Math.max(v, j.limits[0]), j.limits[1]);
+  const now = Date.now();
+  if (force || now - lastMove > 80) { lastMove = now; api("move", { joint: drag.n, target }); }
+}
+
 function render() {
   document.getElementById("dirty").hidden = !state.dirty;
   renderTools();
   const by = Object.fromEntries(state.joints.map((j) => [j.name, j]));
   const list = document.getElementById("list");
-  if (!list.dataset.built) {
-    // Built once and then updated in place, so a click is never lost to a redraw.
-    list.dataset.built = "1";
-    list.innerHTML = GROUPS.map(([g, names]) => `<div class="group">${g}</div>` + names.map((n) =>
-      `<div class="joint" data-j="${n}"><span class="id">${by[n].id}</span>
-        <div><span class="name">${nice(n)}</span><span class="held"></span><div class="barbox"></div></div>
-        <span class="deg"></span>
-        <button class="tq" title="Torque on (hold here) / off (limp)"><i></i><span></span></button>
-        <span class="zbtns"><button class="z-set" title="SET ZERO: call where this servo is now 0° (limp only, can be undone)">set 0</button><button class="z-undo" title="Undo: put back the saved zero">undo</button><button class="z-go" title="GO TO 0°: torque on and move slowly to 0°">→ 0°</button></span></div>`).join("")).join("");
-    list.addEventListener("pointerdown", (e) => {
-      const zb = e.target.closest(".z-set, .z-undo, .z-go");
-      if (zb) {
-        e.stopPropagation();
-        const n = zb.closest(".joint").dataset.j;
-        api(zb.classList.contains("z-set") ? "zero" : zb.classList.contains("z-undo") ? "revert" : "goto_zero", { joint: n });
-        return;
-      }
-      const tq = e.target.closest(".tq");
-      if (tq) {
-        e.stopPropagation();
-        const n = tq.closest(".joint").dataset.j;
-        api(state.joints.find((x) => x.name === n).held ? "release" : "hold", { joint: n });
-        return;
-      }
-      const row = e.target.closest(".joint");
-      if (row) select(row.dataset.j);
-    });
-  }
+  if (!list.dataset.built) { list.dataset.built = "1"; buildList(by); }
   for (const row of list.querySelectorAll(".joint")) {
     const j = by[row.dataset.j];
-    row.className = `joint ${rowClass(j)} ${j.name === selected ? "sel" : ""}`;
-    row.querySelector(".held").textContent = "";
+    const sel = j.name === selected;
+    row.className = `joint ${rowClass(j)} ${sel ? "sel" : ""} ${j.held ? "held" : ""}`;
     row.querySelector(".tq").classList.toggle("on", j.held);
     row.querySelector(".tq span").textContent = j.held ? "ON" : "off";
     row.querySelector(".z-set").disabled = j.held || !j.status;
     row.querySelector(".z-undo").hidden = j.offset === j.saved_offset;
     row.querySelector(".z-go").disabled = !j.status;
+    row.querySelector(".h-min").disabled = row.querySelector(".h-max").disabled = j.held || !j.status;
+    for (const [cls, v] of [[".in-min", j.limits[0]], [".in-max", j.limits[1]]]) {
+      const inp = row.querySelector(cls);
+      if (document.activeElement !== inp) inp.value = (v * DEG).toFixed(1);
+    }
     row.querySelector(".barbox").innerHTML = bar(j);
     row.querySelector(".deg").textContent = j.status ? fmt(j.q) : "no reply";
+    if (sel) renderExtra(row, j);
   }
   renderBanner(by[selected]);
-  renderDetail(by[selected]);
   document.getElementById("events").innerHTML = state.events.slice().reverse()
     .map((e) => `<div>${new Date(e.t * 1000).toLocaleTimeString()} &middot; ${e.msg}</div>`).join("");
 }
 
-let detailFor = null, dragging = false, lastMove = 0;
-function renderDetail(j) {
-  const d = document.getElementById("detail");
-  if (detailFor !== j.name + j.held) {
-    detailFor = j.name + j.held;
-    d.innerHTML = `
-      <h3>${nice(j.name)} <span class="id">· servo ID ${j.id}</span></h3>
-      <div class="kv" id="kv"></div>
-      <div class="step"><b>0 · Check direction</b>
-        <p>The joint is limp. Move it a little by hand: the same joint on the 3D duck should move the same way.
-        If it moves the other way, or another joint moves, stop: the servo ID or its wiring is wrong.</p></div>
-      <div class="step"><b>1 · Line it up (set zero)</b>
-        <p>Move the joint by hand until it matches the blue ghost, then press Set zero here.
-        Nudge to fine-tune until the 3D model and the real duck look the same.</p>
-        <div class="row">
-          <button class="primary" data-a="zero" ${j.held ? "disabled" : ""}>Set zero here</button>
-          <button data-n="-0.0175">−1°</button><button data-n="-0.0035">−0.2°</button>
-          <button data-n="0.0035">+0.2°</button><button data-n="0.0175">+1°</button>
-          <button data-a="revert">Undo</button>
-        </div></div>
-      <div class="step limits"><b>2 · Set MIN and MAX limits</b>
-        <p>With the joint limp, move it by hand to the furthest it should ever go one way and press <b>Set MIN here</b>,
-        then the other way and press <b>Set MAX here</b>. Then press <b>Lock into servo</b>: the servo itself will refuse
-        to go past them, whatever program drives it.</p>
-        <div class="minmax">
-          <div><span>MIN</span><b id="vmin">—</b><button class="primary" data-s="min" ${j.held ? "disabled" : ""}>Set MIN here</button></div>
-          <div><span>now</span><b id="vnow">—</b></div>
-          <div><span>MAX</span><b id="vmax">—</b><button class="primary" data-s="max" ${j.held ? "disabled" : ""}>Set MAX here</button></div>
-        </div>
-        <div class="row">
-          <button class="lock" data-a="lock_joint" ${j.held ? "disabled" : ""}>Lock into servo</button>
-          <button data-a="clear_stops">Clear MIN/MAX</button>
-          <span id="lockstate"></span>
-        </div>
-        <p style="margin-top:6px">Extra cushion inside MIN/MAX:
-        <input id="margin" type="number" min="0" max="20" step="1" style="width:46px" value="${state.margin_deg.toFixed(0)}">° (all joints).</p></div>
-      <div class="step"><b>3 · Test it with torque on</b>
-        <p>Torque on powers this joint only, at the torque level above and slow speed, and lets go if it pushes
-        against something. The slider cannot go past MIN or MAX.</p>
-        <div class="row">
-          ${j.held ? '<button data-a="release">Torque off</button><button id="go0">Go to 0°</button>'
-                   : '<button class="primary" data-a="hold">Torque on</button>'}
-          <span id="goal"></span>
-        </div>
-        <input id="slider" type="range" step="0.005" ${j.held ? "" : "disabled"}></div>`;
-    d.querySelectorAll("[data-a]").forEach((b) => b.addEventListener("click", () => api(b.dataset.a, { joint: selected })));
-    d.querySelectorAll("[data-n]").forEach((b) => b.addEventListener("click", () => api("nudge", { joint: selected, delta: +b.dataset.n })));
-    d.querySelectorAll("[data-s]").forEach((b) => b.addEventListener("click", () => api("stop", { joint: selected, which: b.dataset.s })));
-    d.querySelector("#margin").addEventListener("change", (e) => api("margin", { deg: +e.target.value }));
-    const s = d.querySelector("#slider");
-    s.addEventListener("pointerdown", () => (dragging = true));
-    s.addEventListener("pointerup", () => (dragging = false));
-    s.addEventListener("input", () => {
-      const now = Date.now();
-      if (now - lastMove > 80) { lastMove = now; api("move", { joint: selected, target: +s.value }); }
-    });
-    s.addEventListener("change", () => api("move", { joint: selected, target: +s.value }));
-    d.querySelector("#go0")?.addEventListener("click", () => api("move", { joint: selected, target: 0 }));
-  }
-  const s = d.querySelector("#slider");
-  s.min = j.limits[0]; s.max = j.limits[1];
-  if (!dragging) s.value = j.held && j.goal != null ? j.goal : j.q ?? 0;
-  d.querySelector("#goal").textContent = j.held ? `goal ${fmt(j.goal)}` : "";
-  d.querySelector("#vmin").textContent = fmt(j.limits[0]);
-  d.querySelector("#vmax").textContent = fmt(j.limits[1]);
-  d.querySelector("#vnow").textContent = fmt(j.q);
+function renderExtra(row, j) {
+  row.querySelector(".x-undo").disabled = j.offset === j.saved_offset;
+  row.querySelectorAll(".extra [data-n]").forEach((b) => (b.disabled = j.held));
+  row.querySelector(".x-lock").disabled = j.held;
+  const m = row.querySelector(".x-margin");
+  if (document.activeElement !== m) m.value = state.margin_deg.toFixed(0);
   const locked = j.hw_raw && j.hw_raw[0] === j.hw_planned[0] && j.hw_raw[1] === j.hw_planned[1] && j.offset === j.saved_offset;
-  d.querySelector("#lockstate").innerHTML = j.hw_raw && j.hw_raw[0] === 0 && j.hw_raw[1] === 4095
+  row.querySelector(".x-tag").innerHTML = j.hw_raw && j.hw_raw[0] === 0 && j.hw_raw[1] === 4095
     ? '<span class="tag bad">servo not locked</span>' : locked ? '<span class="tag ok">locked in servo</span>' : '<span class="tag warn">servo has different limits</span>';
   const st = j.status;
   const off = j.offset === j.saved_offset ? `${j.offset.toFixed(4)} rad` : `<b>${j.offset.toFixed(4)}</b> rad (saved ${j.saved_offset.toFixed(4)})`;
-  const hw = j.hw_raw ? (j.hw_raw[0] === 0 && j.hw_raw[1] === 4095 ? "none (full range)" : `${fmt(j.hw_limits[0])} … ${fmt(j.hw_limits[1])}`) : "unknown";
-  d.querySelector("#kv").innerHTML = `
-    <span>Position</span><span>${st ? fmt(j.q) + ` (raw ${st.raw})` : "no reply: " + j.error}</span>
-    <span>Offset</span><span>${off}</span>
-    <span>Allowed (MIN … MAX)</span><span>${fmt(j.limits[0])} … ${fmt(j.limits[1])}</span>
-    <span>Where you set them</span><span>${fmt(j.stops.min)} … ${fmt(j.stops.max)}</span>
-    <span>Model range</span><span>${fmt(j.model_range[0])} … ${fmt(j.model_range[1])}</span>
-    <span>Servo's own limits</span><span>${hw}</span>
-    <span>Load · temp · volts</span><span>${st ? `${st.load.toFixed(0)}% · ${st.temp}°C · ${st.volt.toFixed(1)} V` : "—"}</span>`;
+  const hw = j.hw_raw ? (j.hw_raw[0] === 0 && j.hw_raw[1] === 4095 ? "none" : `${fmt(j.hw_limits[0])} … ${fmt(j.hw_limits[1])}`) : "unknown";
+  row.querySelector(".x-read").innerHTML = st
+    ? `raw ${st.raw} · offset ${off} · servo's own limits ${hw} · model ${fmt(j.model_range[0], 0)} … ${fmt(j.model_range[1], 0)} · load ${st.load.toFixed(0)}% · ${st.temp}°C · ${st.volt.toFixed(1)} V`
+    : "no reply: " + j.error;
 }
 
 // A name tag pointing at the selected joint in every view.
@@ -530,7 +528,7 @@ function renderBanner(j) {
   }
   b.querySelector("#bdeg").textContent = j.status ? fmt(j.q) : "no reply";
   const out = j.status && (j.q < j.limits[0] || j.q > j.limits[1]);
-  b.querySelector("#bsub").innerHTML = `servo ID ${j.id} · selected, every button below acts on this servo`
+  b.querySelector("#bsub").innerHTML = `servo ID ${j.id} · selected, its extra controls are open under its row`
     + (j.held ? '<span class="bstate">TORQUE ON</span>' : '<span class="bstate">limp</span>')
     + (out ? '<span class="bstate">OUTSIDE MIN/MAX</span>' : "");
 }
@@ -538,7 +536,6 @@ function renderBanner(j) {
 function select(n) {
   selected = n;
   localStorage.setItem("duckcal.sel", n);
-  detailFor = null;
   if (state) render();
   document.querySelector(".joint.sel")?.scrollIntoView({ block: "nearest" });
 }
