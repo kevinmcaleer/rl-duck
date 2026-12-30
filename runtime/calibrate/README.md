@@ -55,6 +55,10 @@ is, **off** lets it go limp. Any number can be on at once. A joint outside its
 MIN/MAX can still be switched on: it holds where it is, and a move or pose takes
 it back inside slowly.
 
+Each row also has **set 0** (blue: call where the servo is now 0°; only when it
+is limp; an **undo** button appears until you save) and **→ 0°** (orange: turn
+torque on for that servo and move it slowly to 0° at the pose speed).
+
 ## For each joint
 
 Click a joint in the list (or click its part on the 3D duck, or use the up and

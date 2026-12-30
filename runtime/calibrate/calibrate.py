@@ -352,6 +352,16 @@ class Calibrator:
         self.log(f"moving to {name} at {math.degrees(self.pose_speed):.0f} deg/s"
                  + (f" (kept inside safe range: {', '.join(clamped)})" if clamped else ""))
 
+    def goto_zero(self, n):
+        """Turn torque on for one joint (if needed) and ramp it slowly to 0 deg."""
+        if n not in self.held:
+            self.hold(n)
+        with self.lock:
+            lo, hi = self.limits[n]
+            self.targets[n] = min(max(0.0, lo), hi)
+            self.moving_to = f"{n} to 0"
+        self.log(f"{n}: moving to 0 deg at {math.degrees(self.pose_speed):.0f} deg/s")
+
     def stop_motion(self):
         with self.lock:
             self.targets.clear()
@@ -546,6 +556,8 @@ def make_handler(cal):
                     cal.set_pose_speed(req["deg"])
                 elif act == "pose":
                     cal.go_pose(req["name"])
+                elif act == "goto_zero":
+                    cal.goto_zero(j)
                 elif act == "stop_motion":
                     cal.stop_motion()
                 elif act == "save_pose":
@@ -572,6 +584,8 @@ def make_handler(cal):
                 elif act == "revert":
                     with cal.lock:
                         cal.offsets[j] = cal.saved_offsets[j]
+                        cal.dirty = any(cal.offsets[n] != cal.saved_offsets[n] for n in IDS)
+                    cal.log(f"{j}: zero put back to the saved offset {cal.offsets[j]:+.3f} rad")
                 else:
                     return self._json({"error": f"unknown action {act}"}, 404)
                 return self._json({"ok": True, "result": res})
