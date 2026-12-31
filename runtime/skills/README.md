@@ -277,6 +277,11 @@ it is on its back) it runs the roll-over policy until it is on its front or
 side for half a second, then get-up. Face down or on a side, it goes straight
 to get-up. No button press is needed for any of this.
 
+**Gentle get-up** (a `getup_gentle_*.onnx` from the Mac trainer's
+`--env getup_gentle`): one policy that gets up from its back too, so with it
+skills.py leaves roll-over out even if `--rollover` is given, and allows 12 s
+before a try counts as failed (`--recovery_timeout` sets that for any get-up).
+
 The duck holds still for 0.3 s while it switches, and each policy starts with
 a fresh action history. Posture always starts at normal height.
 

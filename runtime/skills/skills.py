@@ -130,6 +130,7 @@ UP_UPRIGHTNESS = 0.95  # get-up is done once above this ...
 UP_SECONDS = 1.0  # ... for this long
 GETUP_MIN_SECONDS = 2.0  # and has run at least this long
 RECOVERY_TIMEOUT = 8.0  # s: roll-over or get-up that hasn't finished by then has failed
+GENTLE_RECOVERY_TIMEOUT = 12.0  # s: the gentle get-up rolls off its back itself, so it gets longer
 RECOVERY_TRIES = 2  # failed recoveries in a row before it stops and pauses
 LIMP_STILL_RATE = 0.5  # rad/s: gyro below this counts as lying still after a limp fall
 LIMP_STILL_SECONDS = 0.5  # ... for this long, then torque back on and get up
@@ -217,6 +218,7 @@ class Skills(RLWalk):
         self.web_driving = False
         self.estopped = False
         self.fall = fall  # "limp", "safefall" or "none": what happens when a fall starts
+        self.recovery_timeout = RECOVERY_TIMEOUT  # make_skills sets it from --recovery_timeout
         self.limp_since = None  # time the servos went limp for a fall, None = torque on
         self.still_for = 0.0
         self.limp_waiting = False  # limp with no get-up: waiting for A once stood up
@@ -496,7 +498,7 @@ class Skills(RLWalk):
                     print("On its back: rolling over first")
                     self.switch_skill("rollover")
                     return True
-            if ran > RECOVERY_TIMEOUT:
+            if ran > self.recovery_timeout:
                 self.failed_recoveries += 1
                 if self.failed_recoveries >= RECOVERY_TRIES:
                     print(f"{self.skill} failed {RECOVERY_TRIES} times: pausing (A to go on)")
@@ -1128,9 +1130,14 @@ class Skills(RLWalk):
         print("TURNING OFF")
 
 
+def is_gentle_getup(path):
+    """True for a getup_gentle_*.onnx (duckmac --env getup_gentle): it gets off its back itself."""
+    return bool(path) and os.path.basename(str(path)).startswith("getup_gentle")
+
+
 def make_skills(a):
     """The Skills app from the parsed arguments (this talks to the servos)."""
-    return Skills(
+    duck = Skills(
         a.walk,
         a.posture,
         a.sit,
@@ -1150,6 +1157,8 @@ def make_skills(a):
         save_obs=a.save_obs,
         cutoff_frequency=a.cutoff_frequency,
     )
+    duck.recovery_timeout = a.recovery_timeout
+    return duck
 
 
 def main():
@@ -1162,6 +1171,9 @@ def main():
     p.add_argument("--sit", default=None, help="sit ONNX")
     p.add_argument("--getup", default=None, help="get-up ONNX (also turns on auto get-up)")
     p.add_argument("--rollover", default=None, help="roll-over ONNX (used when it lands on its back)")
+    p.add_argument("--recovery_timeout", type=float, default=None,
+                   help=f"seconds a get-up or roll-over may take before it counts as failed (default "
+                        f"{RECOVERY_TIMEOUT:g}; {GENTLE_RECOVERY_TIMEOUT:g} with a getup_gentle_*.onnx)")
     p.add_argument("--walk_ref", default=None,
                    help="reference file the walk was trained with (bigstep: polynomial_coefficients_bigstep.pkl)")
     p.add_argument("--safefall", default=None, help="safe-fall ONNX (runs when a fall starts with --fall safefall)")
@@ -1192,10 +1204,19 @@ def main():
                    help="s to ease into the start pose and full stiffness (0 = the runtime's sudden start-up)")
     a = p.parse_args()
     Skills.soft_start = a.soft_start
+    if is_gentle_getup(a.getup):
+        # Trained from every start, its back too: handing over to roll-over would only interrupt it.
+        if a.rollover:
+            print(f"Gentle get-up loaded: it gets off its back itself, so roll-over is not used ({os.path.basename(a.rollover)})")
+            a.rollover = None
+        if a.recovery_timeout is None:
+            a.recovery_timeout = GENTLE_RECOVERY_TIMEOUT
+    if a.recovery_timeout is None:
+        a.recovery_timeout = RECOVERY_TIMEOUT
     if a.sim:
         # Every skill, with made-up motions unless a file is given (its name picks the motion).
         for k in ("walk", "posture", "sit", "getup", "rollover", "safefall", "express", "lookat", "oneleg", "jump"):
-            if not getattr(a, k):
+            if not getattr(a, k) and not (k == "rollover" and is_gentle_getup(a.getup)):
                 setattr(a, k, f"sim:{k}")
         a.cutoff_frequency = None
     if a.fall == "safefall" and not a.safefall:
