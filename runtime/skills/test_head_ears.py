@@ -13,7 +13,7 @@ from unittest import mock
 import numpy as np
 
 import head_ears
-from head_ears import DirectionCheck, EarMoves, HeadControl
+from head_ears import DirectionCheck, EarMoves, HeadControl, directions
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "camera"))
 import camera_server  # noqa: E402
@@ -89,25 +89,23 @@ class Head(unittest.TestCase):
 
 
 class Duck:
-    """A head that trails its commands, with a camera whose picture moves by `shift` per rad."""
+    """Head servos that trail their orders and stop short, and a camera whose picture moves by `shift` per rad."""
 
-    def __init__(self, shift, lag=0.2, search=0.3):
-        self.shift, self.lag, self.search = np.array(shift, dtype=float), round(lag / DT), search
-        self.h, self.t, self.sent = HeadControl(), 0.0, []
-        room = np.random.default_rng(1).random((40, 40))
-        self.room = np.kron(room, np.ones((12, 12)))  # a wall with detail in it
-
-    def head(self):
-        return self.sent[max(0, len(self.sent) - 1 - self.lag)]
+    def __init__(self, shift, lag=0.2, search=0.3, sag=(0.0, 0.0)):
+        self.shift, self.lag, self.search, self.sag = np.array(shift, dtype=float), lag, search, np.array(sag)
+        self.h, self.t, self.head = HeadControl(), 0.0, -np.array(sag)
+        self.orders = [np.zeros(2)] * 3  # 0.04 s on the bus, then the servo eases there over `lag`
+        self.room = np.kron(np.random.default_rng(1).random((40, 40)), np.ones((12, 12)))  # a wall with detail in it
 
     def step(self):
         with mock.patch.object(head_ears.time, "time", lambda: self.t):
-            self.h.step(DT)
-        self.sent.append(self.h.pos[:2].copy())
+            self.h.step(DT, self.head)
+        self.orders = self.orders[1:] + [self.h.pos[:2].copy()]
+        self.head = self.head + (self.orders[0] - self.sag - self.head) * min(1, DT / self.lag)
         self.t += DT
 
     def grey(self):
-        dx, dy = np.round(self.shift @ self.head() * (120, 160)).astype(int)
+        dx, dy = np.round(self.shift @ self.head * (120, 160)).astype(int)
         return self.room[160 - dy:320 - dy, 160 - dx:280 - dx]
 
     def run_check(self):
@@ -123,35 +121,39 @@ class Duck:
         self.h.target = np.zeros(3)
         return check.shift
 
-    def follow(self, face, seconds=15):
-        """Worst distance (rad) from a still face over the last 4 s."""
+    def follow(self, face, seconds=12):
+        """(worst distance from a still face over the last 4 s, furthest past it), rad."""
         found, n, off = [], 0, []
         for i in range(round(seconds / DT)):
             self.step()
-            off.append(np.abs(np.array(face) - self.head()).max())
+            off.append(np.array(face) - self.head)
             if i % round(self.search / DT) == 0:
-                x, y = 0.5 - self.shift @ (np.array(face) - self.head())
+                x, y = 0.5 - self.shift @ off[-1]
                 n += 1
                 found.append((self.t + self.search, (x, y) if 0 < x < 1 and 0 < y < 1 else None, n, self.t))
             while found and found[0][0] <= self.t:
                 _, where, k, at = found.pop(0)
                 with mock.patch.object(head_ears.time, "time", lambda: self.t):
                     self.h.follow(where, k, at)
-        return max(off[-200:])
+        off = np.array(off)
+        return np.abs(off[-200:]).max(), (-off * np.sign(face)).max()
 
 
 USUAL = np.diag([1 / head_ears.VIEW[0], 1 / head_ears.VIEW[1]])
 
 
 class Follow(unittest.TestCase):
-    FACE = (0.25, 0.15)
+    FACE = (0.2, 0.12)
 
     def test_slow_pictures_dont_make_it_swing(self):
-        for lag in (0.05, 0.15, 0.3):
-            for search in (0.2, 0.4):
-                for view in (1.0, 1.5):  # 1.5: a camera that sees less than assumed
-                    with self.subTest(lag=lag, search=search, view=view):
-                        self.assertLess(Duck(USUAL * view, lag, search).follow(self.FACE), 0.08)
+        for lag in (0.05, 0.2, 0.4):
+            for search in (0.2, 0.4, 0.7):
+                for view in (0.7, 1.0, 1.4):  # a camera that sees more or less than assumed
+                    for sag in ((0, 0), (0.05, 0.12)):
+                        with self.subTest(lag=lag, search=search, view=view, sag=sag):
+                            left, past = Duck(USUAL * view, lag, search, sag).follow(self.FACE)
+                            self.assertLess(left, 0.09)
+                            self.assertLess(past, 0.07)  # 4 degrees
 
     def test_check_finds_the_directions(self):
         for name, shift in (("usual", USUAL), ("yaw reversed", USUAL * [-1, 1]), ("pitch reversed", USUAL * [1, -1]),
@@ -159,12 +161,17 @@ class Follow(unittest.TestCase):
             with self.subTest(name):
                 d = Duck(shift)
                 if name != "usual":
-                    self.assertGreater(Duck(shift).follow(self.FACE), 0.2)  # unchecked, it turns away
+                    self.assertGreater(Duck(shift).follow(self.FACE)[0], 0.15)  # unchecked, it turns away
                 got = d.run_check()
                 self.assertIsNotNone(got)
                 np.testing.assert_allclose(got, shift, atol=0.15)
-                d.h.shift = got
-                self.assertLess(d.follow(self.FACE), 0.08)
+                d.h.ways = directions(got)
+                self.assertLess(d.follow(self.FACE)[0], 0.09)
+
+    def test_a_poor_measurement_only_gives_directions(self):
+        """What Kev's duck measured: 2.5 times too much pitch, 0.6 of the yaw, and some of each in the other."""
+        np.testing.assert_array_equal(directions([[0.76, -0.20], [-0.38, 2.72]]), np.eye(2))
+        self.assertIsNone(directions([[0.76, 0.9], [0.8, 0.9]]))
 
     def test_check_gives_up_when_it_cant_tell(self):
         for moves in (lambda i: (0, 0), lambda i: np.random.default_rng(i).uniform(-0.4, 0.4, 2)):
@@ -183,12 +190,12 @@ class Follow(unittest.TestCase):
     def test_remembers(self):
         path = os.path.join(tempfile.mkdtemp(), "f.json")
         a, b, c = HeadControl(), HeadControl(), HeadControl()
-        a.shift = -USUAL
+        a.ways = -np.eye(2)
         a.save(90, path)
         b.load(90, path)
         c.load(0, path)
         self.assertTrue(b.checked and not c.checked)
-        np.testing.assert_allclose(b.shift, -USUAL)
+        np.testing.assert_array_equal(b.ways, -np.eye(2))
 
     def test_picture_shift_with_somebody_moving(self):
         room = np.kron(np.random.default_rng(2).random((30, 30)), np.ones((10, 10)))

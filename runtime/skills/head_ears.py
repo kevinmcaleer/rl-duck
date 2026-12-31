@@ -14,10 +14,12 @@ UP_MAX, DOWN_MAX = 0.6, 0.6
 ROLL_MAX = 0.4  # right ear down (+)
 HEAD_SPEED = 1.5  # rad/s at most
 # The camera's view in the upright picture (Camera Module 2, on its side), rad across and
-# down. Only used until DirectionCheck has measured what the picture really does.
+# down. camera_server.py works out the real one from the lens where it can.
 VIEW = (math.radians(48), math.radians(62))
 FOLLOW_GAIN = 0.4  # part of the way to the face per search (5 a second at best)
-HEAD_LAG = 0.15  # s the servos trail the command: a picture shows where the head was, not is
+FOLLOW_SPEED = 0.8  # rad/s at most while following: calmer than the head pad
+FOLLOW_EASE = 4.0  # 1/s, how briskly it closes in (the head pad uses 8)
+SAG_TIME = 0.7  # s: how fast it learns the gap between where the servos are told to go and stop
 FOLLOW_DEAD = 0.05  # rad: near enough to the middle, hold still
 FACE_LOST = 4.0  # s without a face before the head drifts back to the middle
 GESTURE_SECONDS = 1.8
@@ -33,10 +35,12 @@ class HeadControl:
         self.gesture = None  # (name, start)
         self.seen = 0
         self.face_time = 0.0
-        self.past = collections.deque(maxlen=150)  # (time, yaw, pitch) sent, the last 3 s
-        # How far the picture's contents move (widths right, heights down) per rad of yaw and pitch.
-        self.shift = np.diag([1 / VIEW[0], 1 / VIEW[1]])
-        self.checked = False  # shift was measured on this duck
+        self.past = collections.deque(maxlen=150)  # (time, yaw, pitch) of the real head, the last 3 s
+        self.sag = np.zeros(2)  # told minus real yaw and pitch once settled
+        self.following = False
+        self.view = VIEW
+        self.ways = np.eye(2)  # which way the picture moves with yaw and pitch, see directions()
+        self.checked = False  # ways was measured on this duck
         self.check = None  # DirectionCheck while it runs
 
     def load(self, rotate, path=VIEW_FILE):
@@ -44,14 +48,15 @@ class HeadControl:
         try:
             with open(path) as f:
                 d = json.load(f)
-            if d["rotate"] == rotate and usable(np.array(d["shift"], dtype=float)):
-                self.shift, self.checked = np.array(d["shift"], dtype=float), True
+            ways = directions(d["shift"])
+            if d["rotate"] == rotate and ways is not None:
+                self.ways, self.checked = ways, True
         except (OSError, ValueError, KeyError, TypeError):
             pass
 
     def save(self, rotate, path=VIEW_FILE):
         with open(path, "w") as f:
-            json.dump({"rotate": rotate, "shift": self.shift.tolist()}, f)
+            json.dump({"rotate": rotate, "shift": (self.ways / np.array(VIEW)[:, None]).tolist()}, f)
 
     def was(self, t):
         """Yaw and pitch the head had at time t."""
@@ -67,6 +72,7 @@ class HeadControl:
 
     def aim(self, v):
         """From the page: yaw, pitch, roll, each -1..1."""
+        self.following = False
         self.check = None
         self.gesture = None
         self.target = self.limit([v[0] * YAW_MAX, v[1] * (UP_MAX if v[1] > 0 else DOWN_MAX), v[2] * ROLL_MAX])
@@ -77,6 +83,7 @@ class HeadControl:
     def follow(self, face, n, at=None):
         """Turn towards the face at (x, y), 0..1 in the picture taken at time `at`. n counts the searches."""
         now = time.time()
+        self.following = True
         if n == self.seen:
             return
         self.seen = n
@@ -86,19 +93,31 @@ class HeadControl:
             return
         self.face_time = now
         # The head turn that would bring the face to the middle, counted from where the head
-        # was in that picture. (From where it is now, a slow picture makes it swing past.)
-        off = np.linalg.solve(self.shift, [0.5 - face[0], 0.5 - face[1]])
+        # really was in that picture. The servos trail their orders and the picture is old, so
+        # counting from the orders, or from now, makes it swing past.
+        off = self.ways.T @ [(0.5 - face[0]) * self.view[0], (0.5 - face[1]) * self.view[1]]
         off[np.abs(off) < FOLLOW_DEAD] = 0.0
-        aim = self.was((now if at is None else at) - HEAD_LAG) + off
+        aim = self.was(now if at is None else at) + off + self.sag
         self.target = self.limit([*(self.pos[:2] + FOLLOW_GAIN * (aim - self.pos[:2])), self.target[2]])
 
-    def step(self, dt):
-        """Ease towards the target; returns the policy's [neck, head pitch, head yaw, head roll]."""
+    def step(self, dt, joints=None):
+        """Ease towards the target; returns the policy's [neck, head pitch, head yaw, head roll].
+
+        joints: yaw and pitch the head servos report (None: take it that they do as told).
+        """
+        joints = self.pos[:2].copy() if joints is None else np.asarray(joints, dtype=float)
+        now = time.time()
+        if self.gesture is None and np.all(np.abs(self.target - self.pos)[:2] < 0.03):
+            before = self.was(now - 0.2)
+            if np.all(np.abs(joints - before) < 0.02):  # stopped: what's left is sag
+                self.sag += (self.pos[:2] - joints - self.sag) * min(1.0, dt / SAG_TIME)
+        self.past.append((now, joints[0], joints[1]))
         if self.check is not None:
             self.gesture = None
-            self.target = np.array([*self.check.step(dt), 0.0])
-        move = (self.target - self.pos) * min(1.0, dt * 8)
-        self.pos = self.pos + np.clip(move, -HEAD_SPEED * dt, HEAD_SPEED * dt)
+            self.target = np.array([*self.check.step(dt, joints), 0.0])
+        ease, top = (FOLLOW_EASE, FOLLOW_SPEED) if self.following else (8.0, HEAD_SPEED)
+        move = (self.target - self.pos) * min(1.0, dt * ease)
+        self.pos = self.pos + np.clip(move, -top * dt, top * dt)
         out = self.pos.copy()
         if self.gesture is not None:
             name, t0 = self.gesture
@@ -109,7 +128,6 @@ class HeadControl:
                 swing = math.sin(u * 2 * math.pi * 1.4) * min(1.0, u / 0.3, (GESTURE_SECONDS - u) / 0.3)
                 out[1 if name == "nod" else 0] += (0.22 if name == "nod" else 0.35) * swing
                 out = self.limit(out)
-        self.past.append((time.time(), out[0], out[1]))
         # Head pitch + looks up; head roll + puts the left ear down (checked in test_head_ears.py).
         return np.array([0.0, out[1], out[0], -out[2]])
 
@@ -118,11 +136,22 @@ class HeadControl:
         return [float(p[0] / YAW_MAX), float(p[1] / (UP_MAX if p[1] > 0 else DOWN_MAX)), float(p[2] / ROLL_MAX)]
 
 
-def usable(shift):
-    """A picture shift per rad that a real camera could give: both ways seen, and not mixed up."""
-    size = np.linalg.norm(shift, axis=0) * VIEW
-    return bool(np.all(np.isfinite(shift)) and np.all((size > 0.4) & (size < 3.0))
-                and abs(np.linalg.det(shift)) * VIEW[0] * VIEW[1] > 0.5 * size[0] * size[1])
+def directions(shift):
+    """Which way the picture moves as a matrix of -1, 0, 1 (rows right, down; columns yaw, pitch), or None.
+
+    Only the directions are kept from the check: how far it moves is known better from the lens,
+    and a duck that sways or a head that sticks spoils the measured amount.
+    """
+    m = np.asarray(shift, dtype=float) * np.array(VIEW)[:, None]
+    if m.shape != (2, 2) or not np.all(np.isfinite(m)):
+        return None
+    main = np.abs(m).argmax(axis=0)
+    size, other = np.abs(m)[main, [0, 1]], np.abs(m)[1 - main, [0, 1]]
+    if main[0] == main[1] or np.any(size < 0.3) or np.any(size < 1.3 * other):
+        return None
+    out = np.zeros((2, 2))
+    out[main, [0, 1]] = np.sign(m[main, [0, 1]])
+    return out
 
 
 class DirectionCheck:
@@ -130,6 +159,7 @@ class DirectionCheck:
 
     Face follow then steers by what this duck's head and camera really do, whatever
     way round the servos and the camera are fitted. step() gives the head aim;
+    What counts is how far the servos say the head turned, not how far it was told to.
     `ask` is the number of the picture wanted next (None: none yet), and
     answer() takes how far the picture moved since the one before, likeliest guess first.
     """
@@ -144,13 +174,18 @@ class DirectionCheck:
         self.i, self.t, self.tries = 0, 0.0, 1
         self.ask = None
         self.moved = []
+        self.joints = []  # the head's real yaw and pitch at each picture
+        self.now = self.before = np.zeros(2)
         self.done = False
-        self.shift = None  # the answer, None if it couldn't tell
+        self.shift = None  # the answer (widths right and heights down per rad), None if it couldn't tell
 
-    def step(self, dt):
+    def step(self, dt, joints=None):
         self.t += dt
+        self.now = np.array(self.POSES[self.i] if joints is None else joints, dtype=float)
+        self.before = self.before + (self.now - self.before) * min(1.0, dt / 0.1)
         if not self.done:
-            if self.ask is None and self.t >= self.SETTLE:
+            still = np.all(np.abs(self.now - self.before) < 0.01)
+            if self.ask is None and self.t >= self.SETTLE and (still or self.t > 2.0):
                 self.ask = self.i
             elif self.t > self.SETTLE + self.PATIENCE:
                 self.done = True
@@ -159,6 +194,7 @@ class DirectionCheck:
     def answer(self, i, moved):
         if self.done or i != self.ask:
             return
+        self.joints.append(self.now)
         if i:
             self.moved.append(moved)
         if i + 1 < len(self.POSES):
@@ -167,11 +203,15 @@ class DirectionCheck:
         self.done = True
         # Four moves each way, each with a few guesses (the room, somebody walking about).
         # The room's is the one that keeps coming back in step with the head.
-        turned = np.diff(self.POSES, axis=0)
+        told, turned = np.diff(self.POSES, axis=0), np.diff(self.joints, axis=0)
         shift, agree = np.zeros((2, 2)), True
         for k in range(2):
-            each = [np.array(m, dtype=float).reshape(-1, 2) / t[k] for m, t in zip(self.moved, turned) if t[k]]
+            each = [np.array(m, dtype=float).reshape(-1, 2) / t[k]
+                    for m, t, o in zip(self.moved, turned, told) if o[k] and t[k] / o[k] > 0.3]
             best = (0, 0)
+            if len(each) < 3:  # the head didn't move
+                agree = False
+                break
             for guess in np.concatenate(each):
                 far = [np.linalg.norm((e - guess) * VIEW, axis=1) for e in each]
                 near = [e[f.argmin()] for e, f in zip(each, far) if f.min() < 0.3]
@@ -179,11 +219,11 @@ class DirectionCheck:
                 if score > best:
                     best, shift[:, k] = score, np.mean(near, axis=0)
             agree = agree and best[0] >= 3
-        if agree and usable(shift):
+        if agree and directions(shift) is not None:
             self.shift = shift
         elif self.tries < self.TRIES:
             self.tries += 1
-            self.i, self.t, self.ask, self.moved, self.done = 0, 0.0, None, [], False
+            self.i, self.t, self.ask, self.moved, self.joints, self.done = 0, 0.0, None, [], [], False
 
 
 class EarMoves:

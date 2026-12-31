@@ -176,10 +176,13 @@ full screen. It works alongside the page above, on the same server.
 | Follow face | turns the head to keep a face in the middle of the picture. Touching the head pad takes over |
 | STOP | emergency stop: torque off, restart `skills.py` to go on |
 
-Follow face moves the head only: it doesn't turn or walk after you.
+Follow face moves the head only: it doesn't turn or walk after you. It goes by
+where the head servos really are when each picture is taken, so slow servos or
+pictures don't make it swing past. How fast it moves is `FOLLOW_SPEED` and
+`FOLLOW_EASE` at the top of `head_ears.py`: lower is calmer.
 
 The first time you switch it on, the duck turns its head a little left, right, up
-and down for about 7 seconds and watches how the picture moves. That tells it
+and down for about 10 seconds and watches how the picture moves. That tells it
 which way to turn to bring a face to the middle, whatever way round the servos
 and camera are fitted. Have it standing, pointed at something with detail in it
 (not a blank wall), and keep still. The terminal says what it found, and the

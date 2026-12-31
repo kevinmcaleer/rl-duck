@@ -103,7 +103,7 @@ import v2_rl_walk_mujoco  # noqa: E402
 from v2_rl_walk_mujoco import HOME_DIR, RLWalk  # noqa: E402
 from keyboard_controller import KeyboardController, have_joystick  # noqa: E402
 from camera_link import CameraLink  # noqa: E402
-from head_ears import DirectionCheck, EarMoves, HeadControl  # noqa: E402
+from head_ears import DirectionCheck, EarMoves, HeadControl, directions  # noqa: E402
 from live_view import LiveView  # noqa: E402
 
 HEIGHT_RATE = 1.0  # height command units per second while the d-pad is held
@@ -220,6 +220,7 @@ class Skills(RLWalk):
         self.height_target = None  # stand / crouch: height eases to this at HEIGHT_RATE
         self.eye_lights = None  # EyeLights, made on the first eye request
         self.walk_when_up = False  # asked to walk while crouched: walk once stood up
+        self.head_joints = None  # the head's real (yaw, pitch), from the servos
         self.head = HeadControl()  # page pad, nod/shake, face follow
         self.ears = EarMoves()
         self.ears_moving = False
@@ -710,11 +711,14 @@ class Skills(RLWalk):
             if self.head.check is not None:
                 self.follow_check()
             else:
+                self.head.view = self.camera.view or self.head.view
                 self.head.follow(self.camera.face, self.camera.face_n, self.camera.taken)
         elif self.head.check is not None and self.head.check.t > 10:  # switched off, or no camera
             self.head.check = None
             self.head.target = np.zeros(3)
-        head = self.head.step(dt)
+        else:
+            self.head.following = False
+        head = self.head.step(dt, self.head_joints)
         if self.skill in ("walk", "posture", "oneleg"):
             commands[3:7] = np.clip(commands[3:7] + head, HEAD_LOW, HEAD_HIGH)
         if SIM and self.camera is not None and self.camera.running():
@@ -735,9 +739,9 @@ class Skills(RLWalk):
                 print("Face follow: couldn't tell which way the picture moves. Using the usual directions;")
                 print("  point the duck at something with detail in it, keep still, and tap Recheck.")
                 return
-            self.head.shift, self.head.checked = check.shift, True
+            self.head.ways, self.head.checked = directions(check.shift), True
             (xy, xp), (yy, yp) = check.shift
-            usual = xy > abs(xp) and yp > abs(yy)
+            usual = np.array_equal(self.head.ways, np.eye(2))
             print(f"Face follow: {'directions as expected' if usual else 'directions differ from the model, corrected'}"
                   f" (yaw {xy:+.2f} {yy:+.2f}, pitch {xp:+.2f} {yp:+.2f} per rad)")
             if not SIM:
@@ -986,6 +990,9 @@ class Skills(RLWalk):
                         self.bus_failures = 0
                     continue
                 self.bus_failures = 0
+                n = 6 + len(commands)
+                neck, pitch, yaw = obs[n + 5: n + 8]  # where the servos really are, from the start pose
+                self.head_joints = (yaw, neck + pitch)
                 if self.check_fall_and_rise(obs[0:3], obs[3:6], dt):
                     continue
                 if self.skill == "walk":  # same order as v2_rl_walk_mujoco.py

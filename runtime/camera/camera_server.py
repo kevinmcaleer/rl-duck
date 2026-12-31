@@ -48,6 +48,8 @@ MAIN = (1280, 960)  # photos and video
 SMALL = (640, 480)  # feed and face finding
 FPS = 20
 FEED_EVERY = 2  # feed gets every 2nd frame: 10 a second
+FOCAL_MM = {"ov5647": 3.60, "imx219": 3.04, "imx708_wide": 2.75, "imx708": 4.74}  # Camera Module 1, 2, 3 Wide, 3
+STUCK = 5.0  # s without a picture from an open camera before giving up on it
 FACE_EVERY = 0.2  # s between face searches
 IDLE_CLOSE = 5.0  # s with nobody using the camera before it closes
 MAX_RECORD = 600  # s: a forgotten recording stops itself
@@ -220,9 +222,33 @@ class PiCam:
         img.thumbnail((200, 200))
         img.save(thumb, quality=80)
 
+    def view(self):
+        """How much the upright picture shows, (across, down) in rad; None for a lens it doesn't know."""
+        try:
+            props = self.cam.camera_properties
+            focal = next(f for name, f in FOCAL_MM.items() if props["Model"].startswith(name))
+            crop, cell = self.cam.capture_metadata()["ScalerCrop"], props["UnitCellSize"]  # pixels, nm
+            v = [2 * math.atan(crop[2 + i] * cell[i] * 1e-6 / (2 * focal)) for i in (0, 1)]
+            if not all(0.3 < x < 2.2 for x in v):
+                return None
+            return v[::-1] if self.rotate % 180 else v
+        except (KeyError, StopIteration, TypeError, IndexError):
+            return None
+
+    def lores(self):
+        """The small picture, noting when it was really taken (it's a little old by now)."""
+        req = self.cam.capture_request()
+        try:
+            stamp = req.get_metadata().get("SensorTimestamp")  # ns since boot
+            age = time.clock_gettime(time.CLOCK_BOOTTIME) - stamp / 1e9 if stamp else 0.05
+            self.taken = time.time() - (age if 0 <= age < 2 else 0.05)
+            return req.make_array("lores")
+        finally:
+            req.release()
+
     def faces(self, finder):
         cv2 = finder.cv2
-        yuv = self.cam.capture_array("lores")
+        yuv = self.lores()
         bgr = cv2.cvtColor(yuv, cv2.COLOR_YUV420p2BGR)[: SMALL[1], : SMALL[0]]
         turn = {90: cv2.ROTATE_90_CLOCKWISE, 180: cv2.ROTATE_180, 270: cv2.ROTATE_90_COUNTERCLOCKWISE}
         if self.rotate:
@@ -233,7 +259,7 @@ class PiCam:
         """A small upright grey picture, for picture_shift."""
         import numpy as np
 
-        y = self.cam.capture_array("lores")[: SMALL[1], : SMALL[0]].astype(float)
+        y = self.lores()[: SMALL[1], : SMALL[0]].astype(float)
         y = y.reshape(SMALL[1] // 4, 4, SMALL[0] // 4, 4).mean((1, 3))
         return np.rot90(y, -self.rotate // 90)
 
@@ -351,6 +377,9 @@ class SimCam:
         path.write_bytes(data)
         thumb.write_bytes(data)
 
+    def view(self):
+        return self.FOV
+
     def grey(self):
         return self.upright()[::2, ::2].mean(2)
 
@@ -386,6 +415,7 @@ class Server:
         self.viewers = 0
         self.follow = False
         self.finder = None
+        self.feed_seen = (0, time.time())  # (feed count, when it last changed)
         self.looked = None  # the last look's picture
         self.rec_since = None
         self.used = time.time()
@@ -395,8 +425,9 @@ class Server:
         with self.lock:
             self.used = time.time()
             if self.cam is None:
+                self.feed_seen = (self.feed.n, time.time())
                 self.cam = self.kind(self.feed, self.a.rotate)
-                tell(open=True)
+                tell(open=True, view=self.cam.view())
             return self.cam
 
     def close(self):
@@ -477,6 +508,7 @@ class Server:
                     tell(finder=self.finder.kind)
                 at = time.time()
                 face = pick_face(cam.faces(self.finder), last)
+                at = getattr(cam, "taken", at)
             except ImportError as e:
                 self.follow = False
                 tell(follow=False, error=f"face follow: {e}. Install: {APT}")
@@ -493,6 +525,12 @@ class Server:
     def housekeeping(self):
         while not self.stopping:
             time.sleep(0.5)
+            if self.feed_seen[0] != self.feed.n or self.cam is None:
+                self.feed_seen = (self.feed.n, time.time())
+            elif time.time() - self.feed_seen[1] > STUCK:
+                # libcamera doesn't recover from this and closing would hang, so start afresh.
+                tell(error="the camera stopped sending pictures. Power off and check both ends of its ribbon cable")
+                os._exit(0)
             if self.rec_since and time.time() - self.rec_since > MAX_RECORD:
                 self.try_command({"cmd": "record", "on": False})
             if self.viewers or self.follow or self.rec_since:
