@@ -30,6 +30,7 @@ from mujoco.batch import Batch
 
 from .. import sim
 from ..config import Config
+from ..servo import ServoModel, default_servo_config
 
 # Actuator order: left leg 0-4, head 5-8 (neck_pitch, head_pitch, head_yaw,
 # head_roll), right leg 9-13.
@@ -78,6 +79,7 @@ def base_config() -> Config:
                 trunk_extra_mass=[-0.1, 0.1],
                 kp_scale=[0.8, 1.2],  # M1 (upstream 0.9-1.1)
             ),
+            servo=default_servo_config(),  # servo.model=real: voltage, battery sag, load friction
             reset_qvel=0.05,  # base velocity noise at reset, m/s and rad/s
             reward_scales=dict(alive=20.0),
             neck_pitch_range=[-0.34, 1.1],
@@ -154,6 +156,14 @@ class DuckEnv:
                 q_noise[i] = self.cfg.noise.ankle_pos
         self.q_noise = q_noise
 
+        self.servo = None
+        if self.cfg.get("servo") and self.cfg.servo.model == "real":
+            self.servo = ServoModel(self.batch, self.model, self.idx.act_qvel, self.cfg.servo, self.rng)
+            if self.cfg.servo.amps_cost:
+                self.cfg.reward_scales["battery_amps"] = -abs(self.cfg.servo.amps_cost)
+        elif self.cfg.get("servo") and self.cfg.servo.model != "playground":
+            raise ValueError(f"servo.model is {self.cfg.servo.model!r}: use 'real' or 'playground'")
+        self.browned_out = np.zeros(num_envs, bool)
         self._setup_randomization()
         self.setup()
 
@@ -230,7 +240,7 @@ class DuckEnv:
     def _setup_randomization(self) -> None:
         m, r = self.model, self.cfg.randomize
         self._rand = bool(r.enable)
-        if not self._rand:
+        if not self._rand and self.servo is None:
             return
         b = self.batch
         self._fl_dofs = np.where(m.dof_frictionloss > 0)[0]  # servo joints (not backlash)
@@ -249,22 +259,30 @@ class DuckEnv:
 
     def _randomize(self, ids: np.ndarray) -> None:
         if not self._rand:
+            if self.servo is not None:
+                self.servo.randomize(ids, 1.0, 1.0, 1.0, enable=False)
+                self.batch.set_const(ids)
             return
         r, k, rng = self.cfg.randomize, len(ids), self.rng
         floor, torso = self.idx.floor_geom, self.idx.torso_body
         self._fric[ids, floor, 0] = rng.uniform(*r.floor_friction, k)
         d = self._fl_dofs
-        self._fl[np.ix_(ids, d)] = self._fl0[d] * rng.uniform(*r.frictionloss_scale, (k, len(d)))
-        self._arm[np.ix_(ids, d)] = self._arm0[d] * rng.uniform(*r.armature_scale, (k, len(d)))
+        fl_scale = rng.uniform(*r.frictionloss_scale, (k, len(d)))
+        arm_scale = rng.uniform(*r.armature_scale, (k, len(d)))
+        self._fl[np.ix_(ids, d)] = self._fl0[d] * fl_scale
+        self._arm[np.ix_(ids, d)] = self._arm0[d] * arm_scale
         com = np.asarray(r.com_offset)
         self._ipos[ids] = self._ipos0
         self._ipos[ids, torso] += rng.uniform(-com, com, (k, 3))
         mass = self._mass0 * rng.uniform(*r.mass_scale, (k, self.model.nbody))
         mass[:, torso] += rng.uniform(*r.trunk_extra_mass, k)
         self._mass[ids] = mass
-        kp = self._kp0 * rng.uniform(*r.kp_scale, (k, self.model.nu))
+        kp_scale = rng.uniform(*r.kp_scale, (k, self.model.nu))
+        kp = self._kp0 * kp_scale
         self._gain[ids, :, 0] = kp
         self._bias[ids, :, 1] = -kp
+        if self.servo is not None:  # the servo model sets gains, friction, damping and armature
+            self.servo.randomize(ids, kp_scale, fl_scale, arm_scale, enable=True)
         self.batch.set_const(ids)
 
     # ------------------------------------------------------------------ reset
@@ -280,6 +298,9 @@ class DuckEnv:
         self.qpos[ids] = qpos
         self.qvel[ids] = qvel
         self.ctrl[ids] = qpos[:, self.idx.act_qpos]
+        if self.servo is not None:
+            self.servo.reset(ids)
+        self.browned_out[ids] = False
         self.batch.forward(ids)
 
         self.command[ids] = self.sample_command(k)
@@ -398,11 +419,31 @@ class DuckEnv:
                 self.contact,
                 self.feet_vel.reshape(n, 6),
                 self.feet_air_time,
+                *self.servo_priv(),
                 *self.extra_priv(),
             ]
         ).astype(np.float32)
 
     # ------------------------------------------------------------------ step
+    def servo_priv(self) -> list[np.ndarray]:
+        """Supply voltage and battery current, for the critic (real servo model only)."""
+        if self.servo is None:
+            return []
+        return [self.servo.volts[:, None] - 7.4, self.servo.battery_amps[:, None] * 0.2]
+
+    def physics_step(self) -> None:
+        """One control step of physics; the real servo model refreshes in between."""
+        if self.servo is None:
+            self.batch.step(nstep=self.n_substeps)
+            return
+        k = min(self.servo.updates_per_step, self.n_substeps)
+        left = self.n_substeps
+        for i in range(k):
+            per = left // (k - i)
+            left -= per
+            self.batch.step(nstep=per)
+            self.servo.update(per * self.cfg.sim_dt)
+
     def compute_targets(self, action: np.ndarray) -> np.ndarray:
         """Policy targets (servo-speed limited) plus the head commands, as on the Pi."""
         max_step = self.cfg.max_motor_velocity * self.dt
@@ -456,7 +497,7 @@ class DuckEnv:
         self._push()
         targets = self.compute_targets(delayed)
         self.ctrl[:] = targets
-        self.batch.step(nstep=self.n_substeps)
+        self.physics_step()
         self.motor_targets = targets
         self._read_sensors()
 
@@ -474,9 +515,17 @@ class DuckEnv:
         obs = self.policy_obs(seen)
         nan = ~np.isfinite(self.qpos).all(1) | ~np.isfinite(self.qvel).all(1)
         terminated = self.termination() | nan
+        if self.servo is not None:
+            # supply too low for too long: on the real duck the Pi reboots
+            self.browned_out = self.servo.brownout(self.dt)
+            self.step_volts = self.servo.volts.copy()
+            self.step_battery_amps = self.servo.battery_amps.copy()
+            terminated = terminated | self.browned_out
 
         terms = self.rewards(action)
         scales = self.cfg.reward_scales
+        if self.servo is not None and "battery_amps" in scales:
+            terms["battery_amps"] = np.maximum(self.servo.battery_amps - self.cfg.servo.amps_free, 0.0)
         total = np.zeros(self.n)
         for k, v in terms.items():
             total += np.nan_to_num(v) * scales[k]
@@ -503,6 +552,12 @@ class DuckEnv:
         truncated = (self.episode_step >= self.cfg.episode_length) & ~terminated
         done = terminated | truncated
         info = {"reward_terms": {k: float(np.mean(v)) for k, v in terms.items()}}
+        if self.servo is not None:
+            info["servo"] = {
+                "volts": float(self.servo.volts.mean()),
+                "battery_amps": float(self.servo.battery_amps.mean()),
+                "brownout": float(self.browned_out.mean()),
+            }
         if done.any():
             ids = np.where(done)[0]
             info["episode_return"] = self.episode_return[ids].copy()

@@ -79,6 +79,16 @@ def build_spec(
     return spec
 
 
+def build_hanging_spec(playground: Path, real_mass: bool = True) -> mujoco.MjSpec:
+    """The duck held by its body with the legs hanging free, as for the servo test moves."""
+    spec = build_spec(playground, "flat_terrain_backlash", real_mass)
+    spec.delete(spec.joint("floating_base"))
+    for key in list(spec.keys):  # the home keyframe has the free joint's 7 numbers
+        spec.delete(key)
+    spec.body("base").pos = [0, 0, 0.6]
+    return spec
+
+
 def add_floor_contact(spec: mujoco.MjSpec, geom: str) -> None:
     """Sensor <geom>_floor: (contacts found, deepest distance) between geom and the floor.
 
