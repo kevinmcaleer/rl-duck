@@ -126,6 +126,9 @@ what made getup_m4b look contorted and pull a lot of current:
 
 The costs fade in over the first 25M steps (`--set penalty_ramp_steps=...`),
 so it first finds a way up and then learns to do it nicely. Episodes are 12 s.
+The knees may bend to 1.75 rad (100 degrees; `--set knee_limit=...`, 0 keeps
+the model's 90): Kev's duck reaches about 104 degrees each way, so that keeps
+4 degrees off the real end stops.
 
 ```bash
 caffeinate -i uv run python -m duckmac.train --env getup_gentle --run getup_gentle1 --steps 300M

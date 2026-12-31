@@ -230,6 +230,9 @@ def getup_gentle_config() -> Config:
     # On its back twice as often as the rest: the old get-up only managed 6% there.
     c.start_kinds = ["sitting", "face_down", "on_back", "on_back", "on_side", "crouched"]
     c.bank_seed = 2
+    # Kev's knees reach about +-104 deg (calibrated end stops, 2026-12-31); the
+    # model stops them at +-90. 1.75 rad (100 deg) keeps 4 deg off the real stops.
+    c.knee_limit = 1.75  # rad, 0 = keep the model's
     c.limit_margin = 0.15  # rad from a joint's end stop where "contorted" starts
     c.soft_torque = 1.5  # Nm per servo; above this costs extra (stall is ~3.35)
     # Penalties fade in over this many control steps of all ducks together
@@ -281,6 +284,14 @@ class GentleGetUp(GetUp):
     @classmethod
     def default_config(cls) -> Config:
         return getup_gentle_config()
+
+    def edit_spec(self, spec) -> None:
+        super().edit_spec(spec)
+        k = self.cfg.knee_limit
+        if k:
+            for name in ("left_knee", "right_knee"):
+                spec.joint(name).range = [-k, k]
+                spec.actuator(name).ctrlrange = [-k, k]
 
     def setup(self) -> None:
         super().setup()
