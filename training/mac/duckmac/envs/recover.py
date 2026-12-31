@@ -215,6 +215,120 @@ class GetUp(Sit):
         }
 
 
+# ------------------------------------------------------- gentle get up
+# Mirror signs: a left-leg joint equals sign * the same right-leg joint when
+# the two legs mirror each other (hip yaw, hip roll, hip pitch flip; knee and
+# ankle don't).
+MIRROR = np.array([-1.0, -1.0, -1.0, 1.0, 1.0])
+LEFT, RIGHT = np.arange(0, 5), np.arange(9, 14)
+NECK_HEAD = np.arange(5, 9)
+
+
+def getup_gentle_config() -> Config:
+    c = getup_config()
+    c.episode_length = 600  # 12 s: room to roll off its back, then stand
+    # On its back twice as often as the rest: the old get-up only managed 6% there.
+    c.start_kinds = ["sitting", "face_down", "on_back", "on_back", "on_side", "crouched"]
+    c.bank_seed = 2
+    # Kev's knees reach about +-104 deg (calibrated end stops, 2026-12-31); the
+    # model stops them at +-90. 1.75 rad (100 deg) keeps 4 deg off the real stops.
+    c.knee_limit = 1.75  # rad, 0 = keep the model's
+    c.limit_margin = 0.15  # rad from a joint's end stop where "contorted" starts
+    c.soft_torque = 1.5  # Nm per servo; above this costs extra (stall is ~3.35)
+    # Penalties fade in over this many control steps of all ducks together
+    # (~25M env steps at 8192 ducks): first learn to get up, then learn to do it nicely.
+    c.penalty_ramp_steps = 25_000_000
+    c.reward_scales = Config.make(
+        dict(
+            # what it is for: the old get-up's terms
+            upright=3.0,
+            com_height=4.0,
+            pose=2.0,
+            standing=4.0,
+            feet_down=1.0,
+            off_back=2.0,  # forward axis not pointing up: no separate roll-over needed
+            still=-0.5,
+            # how it does it (scaled by the ramp)
+            torques=-0.02,  # sum of torque^2: battery current
+            peak_torque=-0.3,  # torque above soft_torque: brownouts, stalls
+            joint_vel=-0.01,
+            action_rate=-0.3,
+            near_limit=-1.0,  # joints jammed against their end stops: the contorted look
+            hip_yaw_roll=-0.5,  # splayed or twisted legs
+            asymmetry=-0.5,  # legs not mirroring each other, once mostly upright
+            head_move=-1.0,  # neck and head away from home: spare the neck
+            head_contact=-3.0,
+        )
+    )
+    return c
+
+
+PENALTIES = ("torques", "peak_torque", "joint_vel", "action_rate", "near_limit",
+             "hip_yaw_roll", "asymmetry", "head_move", "head_contact")
+
+
+class GentleGetUp(GetUp):
+    """Get up from any position, on its back too, without thrashing.
+
+    The old get-up's rewards plus: a reward for being off its back (so one
+    policy rolls over and stands, no hand-over to roll-over), and costs for
+    what made the old one look contorted and pull a lot of current: joints
+    at their end stops, splayed hips, legs that don't mirror each other,
+    high and peak torque, fast joints, jerky actions, and moving or hitting
+    the head. The costs fade in (penalty_ramp_steps) so it first finds a
+    way up. Train it fresh, or --from getup_m4b to keep what that learned.
+    """
+
+    name = "getup_gentle"
+
+    @classmethod
+    def default_config(cls) -> Config:
+        return getup_gentle_config()
+
+    def edit_spec(self, spec) -> None:
+        super().edit_spec(spec)
+        k = self.cfg.knee_limit
+        if k:
+            for name in ("left_knee", "right_knee"):
+                spec.joint(name).range = [-k, k]
+                spec.actuator(name).ctrlrange = [-k, k]
+
+    def setup(self) -> None:
+        super().setup()
+        m = self.model
+        joint_ids = [m.joint(n).id for n in self.idx.actuator_names]
+        self.q_lo, self.q_hi = m.jnt_range[joint_ids].T.copy()
+        self.control_steps = 0
+
+    def penalty_ramp(self) -> float:
+        ramp = self.cfg.penalty_ramp_steps
+        return 1.0 if ramp <= 0 else min(1.0, self.control_steps * self.n / ramp)
+
+    def rewards(self, action: np.ndarray) -> dict[str, np.ndarray]:
+        self.control_steps += 1
+        c = self.cfg
+        terms = super().rewards(action)
+        q = self.servo_qpos()
+        tau = np.abs(self.actuator_force)
+        up = self.upright_factor()
+        margin = c.limit_margin
+        over = (np.clip(self.q_lo + margin - q, 0.0, None) + np.clip(q - (self.q_hi - margin), 0.0, None)) / margin
+        terms.update(
+            off_back=1.0 - np.clip(self.trunk_x()[:, 2], 0.0, 1.0),
+            peak_torque=np.square(np.clip(tau - c.soft_torque, 0.0, None)).sum(1),
+            near_limit=np.square(over).sum(1),
+            hip_yaw_roll=np.abs(q[:, HIP_YAW_ROLL] - self.default_actuator[HIP_YAW_ROLL]).sum(1),
+            asymmetry=np.square(q[:, LEFT] - MIRROR * q[:, RIGHT]).sum(1) * up,
+            head_move=np.abs(q[:, NECK_HEAD] - self.default_actuator[NECK_HEAD]).sum(1),
+            head_contact=self.head_hit().astype(float),
+        )
+        k = self.penalty_ramp()
+        if k < 1.0:
+            for name in PENALTIES:
+                terms[name] = terms[name] * k
+        return terms
+
+
 def _axis_quat(axis, angle) -> np.ndarray:
     out = np.zeros(4)
     mujoco.mju_axisAngle2Quat(out, np.asarray(axis, float), float(angle))

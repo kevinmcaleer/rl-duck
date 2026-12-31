@@ -80,6 +80,7 @@ uv run python -m duckmac.train --env getup --run getup_mac --steps 300M
 | `sit` | sit | sit, soles forward | action scale 1.0 |
 | `getup` | getup | get up from sitting / fallen | action scale 1.0 |
 | `rollover` | rollover | roll off its back | action scale 1.0 |
+| `getup_gentle` | (new) | get up from any position, its back too, without thrashing | action scale 1.0; see below |
 | `safefall` | safefall | fall without hitting the head | action scale 1.0 |
 | `express` | express | sway / twist / head gestures | |
 | `lookat` | lookat | point the head at a target | head actions x1.5 |
@@ -106,6 +107,53 @@ shoves and prints the share that fell plus the reward terms. Use it on a
 RunPod policy first: if it walks here, the Mac sim and the RunPod sim agree
 for that skill. `play` opens the MuJoCo viewer (on macOS it must be started
 with `mjpython`).
+
+## Gentle get-up
+
+`getup_gentle` is one policy for every way the duck can land: sitting, face
+down, on its back, on a side, crouched. It keeps the old get-up's rewards,
+adds one for being off its back (so no hand-over to roll-over), and charges for
+what made getup_m4b look contorted and pull a lot of current:
+
+| cost | what it stops |
+|---|---|
+| `near_limit` | joints jammed within 0.15 rad of their end stops |
+| `hip_yaw_roll` | splayed or twisted legs |
+| `asymmetry` | legs not mirroring each other, once mostly upright |
+| `torques`, `peak_torque` | high current, and any servo above 1.5 Nm (stall is ~3.35) |
+| `joint_vel`, `action_rate` | fast, jerky joints |
+| `head_move`, `head_contact` | moving the neck and head, or hitting the floor with them |
+
+The costs fade in over the first 25M steps (`--set penalty_ramp_steps=...`),
+so it first finds a way up and then learns to do it nicely. Episodes are 12 s.
+The knees may bend to 1.75 rad (100 degrees; `--set knee_limit=...`, 0 keeps
+the model's 90): Kev's duck reaches about 104 degrees each way, so that keeps
+4 degrees off the real end stops.
+
+```bash
+caffeinate -i uv run python -m duckmac.train --env getup_gentle --run getup_gentle1 --steps 300M
+# or keep what getup_m4b already knows:
+caffeinate -i uv run python -m duckmac.train --env getup_gentle --run getup_gentle1b \
+    --from ~/duck-policies/getup_m4b.onnx --steps 150M
+```
+
+Score it against what the duck runs now:
+
+```bash
+uv run python -m duckmac.getup_eval ~/duck-policies/getup_m4b.onnx --rollover ~/duck-policies/rollover_m5.onnx
+uv run python -m duckmac.getup_eval checkpoints/getup_gentle1/*.onnx
+```
+
+Per start position it prints the share that stood up, the median time, and
+how gently: seconds with the head on the floor, peak servo torque, summed
+torque (a stand-in for battery current), seconds near an end stop and the
+fastest joint speed. Watch one with
+`uv run mjpython -m duckmac.play --env getup_gentle checkpoints/getup_gentle1/<file>.onnx`.
+
+On the Pi, save it as `~/policies/getup_gentle_<run>.onnx`. `duck_skills.sh`
+picks the newest `getup_*.onnx`, and skills.py sees the `getup_gentle` name:
+it skips roll-over and allows 12 s before calling a get-up failed
+(`--recovery_timeout`). To go back, `GETUP=~/policies/getup_m4b.onnx duck-skills`.
 
 ## Then to the duck
 
