@@ -67,6 +67,20 @@ class Segment:
         ids = rec["servo_ids"]
         self.joint = seg["joints"][0]
         self.j = names.index(self.joint)
+        self.bus_wait = 0.0
+        if "goals" in seg:  # recorder version 2: goals logged as they were written
+            goals = np.array(seg["goals"], float).reshape(-1, 3)
+        else:
+            # Version 1 stamped a row when its read returned, and each bus call
+            # waited out the serial timeout (about 20 ms): the reading is one
+            # call older than its stamp, the goal two.
+            mine = np.where(rows[:-1, 1] == ids[self.joint])[0]
+            wait = float(np.median(rows[mine + 1, 0] - rows[mine, 0])) if len(mine) else 0.0
+            self.bus_wait = wait if wait > 0.008 else 0.0
+            ok = np.isfinite(rows[:, 2])
+            goals = np.stack([rows[ok, 0] - 2 * self.bus_wait, rows[ok, 1], rows[ok, 2]], axis=1)
+            rows = rows.copy()
+            rows[:, 0] = np.maximum(rows[:, 0] - self.bus_wait, 0.0)
         self.T = int(np.ceil(rows[:, 0].max() / GRID)) + 1
         t = np.arange(self.T) * GRID
         hold = rec.get("hold", rec["home"])
@@ -74,16 +88,17 @@ class Segment:
         self.start = np.zeros(len(names))
         for i, n in enumerate(names):
             r = rows[rows[:, 1] == ids[n]]
-            r = r[np.isfinite(r[:, 2])]
-            if len(r) == 0:
-                self.goal[:, i] = self.start[i] = hold.get(n, 0.0)
+            g = goals[goals[:, 1] == ids[n]]
+            self.start[i] = r[0, 3] if len(r) else hold.get(n, 0.0)
+            if len(g) == 0:
+                last = r[np.isfinite(r[:, 2]), 2] if len(r) else []
+                self.goal[:, i] = last[0] if len(last) else hold.get(n, self.start[i])
                 continue
             # zero-order hold: a goal stands until the next one is written
-            k = np.clip(np.searchsorted(r[:, 0], t, side="right") - 1, 0, len(r) - 1)
-            self.goal[:, i] = r[k, 2]
-            self.start[i] = r[0, 3]
-        self.volts = np.interp(t, rows[:, 0], rows[:, 6])
+            k = np.clip(np.searchsorted(g[:, 0], t, side="right") - 1, 0, len(g) - 1)
+            self.goal[:, i] = g[k, 2]
         m = rows[rows[:, 1] == ids[self.joint]]
+        self.volts = np.interp(t, m[:, 0], m[:, 6])  # the supply at the tested servo
         self.t = m[:, 0]
         self.k = np.clip(np.round(m[:, 0] / (GRID * SUBSTEPS)).astype(int), 0, None)
         self.angle, self.duty, self.amps = m[:, 3], m[:, 5], np.abs(m[:, 8])
@@ -291,6 +306,13 @@ def run_fit(recs: list[dict], out: Path, iters: int, pop: int, playground=None, 
     secs = sum(s.T * GRID for s in segments)
     log(f"{len(segments)} test moves, {secs:.0f} s, firmware P {firmware_kp:.0f}. Searching ({iters} rounds of {pop}) ...")
     start = ServoParams()
+    top_duty = max(float(np.abs(s.duty).max()) for s in segments)
+    if top_duty > start.max_pwm + 0.015:  # these servos report (and so give) more duty than BAM's 0.97
+        start = replace(start, max_pwm=min(1.0, top_duty))
+    waits = [s.bus_wait for s in segments if s.bus_wait]
+    if waits:
+        log(f"Recorded with the first, slow recorder ({1 / (3 * np.mean(waits)):.0f} samples a second): "
+            f"times shifted by its {np.mean(waits) * 1000:.0f} ms bus wait.")
     fitted, delay, rp = fit(segments, start, iters, pop, playground=playground, firmware_kp=firmware_kp, log=log)
     battery = battery_fit(recs)
     fitted = replace(fitted, battery_ohms=battery["ohms"])

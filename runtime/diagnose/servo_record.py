@@ -91,11 +91,52 @@ class Stop(Exception):
     pass
 
 
+class FastIO:
+    """Quick packets on a FeetechBus's serial port: a servo answers within about 1 ms.
+
+    FeetechBus waits for an echo of what it sent, which this adapter doesn't
+    give, so each of its calls lasts the full 20 ms serial timeout (16 samples a
+    second). This asks for exactly the reply's length, and only reads on if what
+    came back is an echo.
+    """
+
+    def __init__(self, bus):
+        self.ser, self.lock = bus.ser, bus.lock
+
+    def txrx(self, sid, instr, params, expect):
+        body = bytes([sid, len(params) + 2, instr]) + bytes(params)
+        pkt = b"\xff\xff" + body + bytes([(~sum(body)) & 0xFF])
+        want = 6 + expect
+        with self.lock:
+            self.ser.reset_input_buffer()
+            self.ser.write(pkt)
+            buf = self.ser.read(want)
+            n = min(len(buf), len(pkt))
+            if n >= 4 and buf[:n] == pkt[:n]:  # an echoing adapter: skip the echo
+                buf += self.ser.read(len(pkt))
+                buf = buf[len(pkt):]
+        if len(buf) < want or buf[:2] != b"\xff\xff" or buf[2] != sid or buf[3] != expect + 2:
+            raise IOError(f"no or bad reply from servo {sid}")
+        if ((~sum(buf[2:5 + expect])) & 0xFF) != buf[5 + expect]:
+            raise IOError(f"checksum error from servo {sid}")
+        return buf[5:5 + expect]
+
+    def read(self, sid, addr, n, retries=0):
+        return self.txrx(sid, 0x02, [addr, n], n)
+
+    def write_u16(self, sid, addr, v):
+        v = int(v)
+        self.txrx(sid, 0x03, [addr, v & 0xFF, (v >> 8) & 0xFF], 0)
+
+
 class Recorder:
     def __init__(self, bus, offsets, limits, now=time.monotonic, sleep=time.sleep, rate=100.0):
         self.bus, self.offsets, self.limits = bus, offsets, limits
         self.now, self.sleep, self.period = now, sleep, 1.0 / rate
         self.goal = {}  # joint: last goal written (rad)
+        self.io = FastIO(bus) if hasattr(bus, "ser") else bus  # quick reads and goal writes
+        self.t0 = None  # start of the move being recorded
+        self.goal_log = None  # [t, servo id, goal] as each goal is written
         self.overload_since = {}
         self.missed = 0
         self.reads = 0
@@ -105,11 +146,13 @@ class Recorder:
         """One servo's state: (angle rad, speed rad/s, duty -1..1, volts, temp C, amps) or None."""
         sid = JOINTS[name][0]
         self.reads += 1
+        before = self.now()
         try:
-            d = self.bus.read(sid, 56, 15, retries=0)
+            d = self.io.read(sid, 56, 15, retries=0)
         except Exception:
             self.missed += 1
             return None
+        self.read_time = (before + self.now()) / 2
         pos = signmag(d[0] | d[1] << 8) / STEPS_PER_RAD - math.pi - self.offsets[name]
         speed = signmag(d[2] | d[3] << 8) / STEPS_PER_RAD
         duty = signmag(d[4] | d[5] << 8, 10) / 1000.0
@@ -121,9 +164,12 @@ class Recorder:
         q = min(max(q, lo), hi)
         raw = int(round((q + self.offsets[name] + math.pi) * STEPS_PER_RAD))
         raw = min(max(raw, 0), 4095)
+        before = self.now()
         try:
-            self.bus.write_u16(JOINTS[name][0], 42, raw)
+            self.io.write_u16(JOINTS[name][0], 42, raw)
             self.goal[name] = q
+            if self.goal_log is not None:
+                self.goal_log.append([round(before - self.t0, 4), JOINTS[name][0], round(q, 4)])
         except Exception:
             self.missed += 1
 
@@ -158,12 +204,14 @@ class Recorder:
         else:
             self.overload_since.pop(name, None)
 
-    def run(self, duration, goals, fast, slow, rows):
+    def run(self, duration, goals, fast, slow, rows, goal_log=None):
         """Follow goals(t) -> {joint: rad}. Each cycle reads every joint in fast and one of slow.
 
-        rows gets [t, servo id, goal, angle, speed, duty, volts, temp, amps].
+        rows gets [t, servo id, goal, angle, speed, duty, volts, temp, amps], t being
+        when the servo was asked; goal_log gets [t, servo id, goal] per goal written.
         """
-        t0 = self.now()
+        t0 = self.t0 = self.now()
+        self.goal_log = goal_log
         k = 0
         while True:
             start = self.now()
@@ -179,7 +227,7 @@ class Recorder:
                 s = self.read(name)
                 if s is None:
                     continue
-                ts = self.now() - t0
+                ts = self.read_time - t0
                 rows.append([round(ts, 4), JOINTS[name][0], round(self.goal.get(name, float("nan")), 4),
                              round(s[0], 4), round(s[1], 3), s[2], s[3], s[4], round(s[5], 4)])
                 self.check(name, s, ts)
@@ -213,6 +261,7 @@ class Recorder:
             return {n: start[n] + a * (targets[n] - start[n]) for n in names}
 
         self.run(seconds + 0.3, goals, [], names, [])
+        self.goal_log = None
 
 
 def test_move(t, amp):
@@ -266,18 +315,19 @@ def record(rec, joints, squat=False, log=print):
         if squat:
             pitch = [n for n in LEGS if n.endswith(("hip_pitch", "knee", "ankle"))]
             log("Squat test: 15 s of slow then quicker stand-ups. Keep a hand ready.")
-            rows = []
-            rec.run(SQUAT_SECONDS, lambda t: {n: home[n] * squat_move(t) for n in pitch}, LEGS, [], rows)
-            segments.append({"kind": "squat", "joints": pitch, "rows": rows})
+            rows, sent = [], []
+            rec.run(SQUAT_SECONDS, lambda t: {n: home[n] * squat_move(t) for n in pitch}, LEGS, [], rows, sent)
+            segments.append({"kind": "squat", "joints": pitch, "rows": rows, "goals": sent})
         else:
             for n in joints:
                 others = [m for m in powered if m != n]
                 log(f"{n} (servo {JOINTS[n][0]}): +-{math.degrees(amp[n]):.0f} deg around {math.degrees(centre[n]):.0f} deg")
-                rows = []
-                rec.run(TEST_SECONDS, lambda t, n=n: {n: centre[n] + test_move(t, amp[n])}, [n], others, rows)
+                rows, sent = [], []
+                rec.run(TEST_SECONDS, lambda t, n=n: {n: centre[n] + test_move(t, amp[n])}, [n], others, rows, sent)
+                rec.goal_log = None
                 rec.write_goal(n, centre[n])
                 segments.append({"kind": "single", "joints": [n], "centre": centre[n], "amplitude": amp[n],
-                                 "rows": rows})
+                                 "rows": rows, "goals": sent})
         log("Done: going limp in 2 s (support the duck).")
         rec.sleep(2.0)
     finally:
@@ -322,7 +372,7 @@ def main(argv=None):
 
     bus = FeetechBus(a.port)
     rec = Recorder(bus, offsets, limits, rate=a.rate)
-    out = {"version": 1, "time": time.strftime("%Y-%m-%d %H:%M:%S"), "offsets": offsets, "limits": limits,
+    out = {"version": 2, "time": time.strftime("%Y-%m-%d %H:%M:%S"), "offsets": offsets, "limits": limits,
            "servo_ids": {n: JOINTS[n][0] for n in JOINTS}, "home": {n: JOINTS[n][1] for n in JOINTS}}
     print("Reading the servos' settings ...")
     out["registers"] = rec.registers(list(JOINTS))
@@ -364,8 +414,11 @@ def main(argv=None):
         out["segments"], out["hold"] = segments, hold
         n_rows = sum(len(s["rows"]) for s in segments)
         secs = sum(s["rows"][-1][0] for s in segments if s["rows"])
-        print(f"{n_rows} samples, about {n_rows / max(secs, 1e-9):.0f} per second; "
+        rate = n_rows / max(secs, 1e-9)
+        print(f"{n_rows} samples, about {rate:.0f} per second; "
               f"{rec.missed} of {rec.reads} reads got no answer.")
+        if rate < 80 and not a.squat:
+            print("That is slower than expected (about 200 a second): tell Claude, the fit still works but is rougher.")
         path = os.path.join(folder, f"{'squat' if a.squat else 'servos'}_{stamp}.json")
     with open(path, "w") as f:
         json.dump(out, f)
