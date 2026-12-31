@@ -264,14 +264,17 @@ def report(d, header, skill=None, start=None, end=None, plot=None):
         hints.append("Hip roll / ankle goals swing in time with the rocking: the policy is actively steering "
                      "the sway, not just being shaken by it.")
 
+    walking = (skills == 0) & (cmd_norm > STILL_CMD)
     print("\nfoot switches:")
     for side in ("left", "right"):
         fsig = d[f"foot.{side}"]
         flips = np.sum(np.abs(np.diff(fsig[seg])) > 0.5) / max(ts[-1], 1e-6)
         print(f"  {side:5}: pressed {np.mean(fsig[quiet]) * 100:5.1f}% of the still time, {flips:.1f} changes/s")
-        if np.mean(fsig[quiet]) > 0.995 and np.mean(fsig) > 0.995:
-            hints.append(f"The {side} foot switch never released in this log. If the foot lifts at all, the "
-                         "switch is stuck: the policy then thinks that foot is always loaded.")
+        if walking.sum() > 2 * fs:
+            print(f"         pressed {np.mean(fsig[walking]) * 100:5.1f}% of the walking time")
+            if np.mean(fsig[walking]) > 0.995:
+                hints.append(f"The {side} foot switch never released while walking: it is stuck, so the "
+                             "policy thinks that foot is always on the ground.")
         if np.mean(fsig[quiet]) < 0.05:
             hints.append(f"The {side} foot switch read 'not touching' while standing: the policy thinks "
                          "that foot is in the air.")
