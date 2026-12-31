@@ -56,6 +56,8 @@ def main(argv=None) -> None:
     p.add_argument("--device", default="auto", help="learner device: auto (mps on a Mac), mps, cpu")
     p.add_argument("--threads", type=int, default=0, help="physics threads (default: all cores)")
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--real-servos", action="store_true",
+                   help="closer servo model: supply voltage, shared battery sag, load friction (servo.model=real)")
     p.add_argument("--set", nargs="*", default=[], metavar="KEY=VALUE",
                    help="env settings, e.g. push.enable=False reward_scales.alive=10")
     p.add_argument("--ppo", nargs="*", default=[], metavar="KEY=VALUE",
@@ -63,7 +65,10 @@ def main(argv=None) -> None:
     a = p.parse_args(argv)
 
     env_cls = envs.make(a.env)
-    cfg = env_cls.default_config().override(a.set)
+    cfg = env_cls.default_config()
+    if a.real_servos:
+        cfg.servo.model = "real"
+    cfg.override(a.set)
     ppo = PPOConfig(num_timesteps=parse_steps(a.steps), num_envs=a.envs, seed=a.seed)
     types = {f.name: f.type for f in fields(PPOConfig)}
     for item in a.ppo:

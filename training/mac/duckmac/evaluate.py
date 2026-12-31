@@ -36,6 +36,8 @@ def evaluate(env, policy_path: str, seconds: float, seed: int, command=None) -> 
         env.command[:] = command
     obs, _ = env.observe_all()
     fell = np.zeros(env.n, bool)
+    brownout = np.zeros(env.n, bool)
+    amps, volts, peak_amps, low_volts = 0.0, 0.0, np.zeros(env.n), np.full(env.n, 99.0)
     alive_reward = np.zeros(env.n)
     terms: dict[str, float] = {}
     steps = int(seconds / env.dt)
@@ -46,11 +48,28 @@ def evaluate(env, policy_path: str, seconds: float, seed: int, command=None) -> 
         if command is not None:  # hold the command (also after a fall resets a duck)
             env.command[:] = command
             obs[:, 6:13] = command
+        if env.servo is not None:  # the step's values, read by the env before any reset
+            brownout |= env.browned_out & ~fell
+            alive = ~fell
+            peak_amps = np.where(alive, np.maximum(peak_amps, env.step_battery_amps), peak_amps)
+            low_volts = np.where(alive, np.minimum(low_volts, env.step_volts), low_volts)
+            amps += env.step_battery_amps[alive].mean() / steps if alive.any() else 0.0
+            volts += env.step_volts[alive].mean() / steps if alive.any() else 0.0
         fell |= done & ~trunc
         alive_reward += np.where(fell, 0.0, r)
         for k, v in info["reward_terms"].items():
             terms[k] = terms.get(k, 0.0) + v / steps
+    servo = {}
+    if env.servo is not None:
+        servo = {
+            "brownout": float(brownout.mean()),
+            "amps": amps,
+            "volts": volts,
+            "peak_amps": float(np.percentile(peak_amps, 90)),
+            "low_volts": float(np.percentile(low_volts, 10)),
+        }
     return {
+        "servo": servo,
         "fell": float(fell.mean()),
         "reward_per_s": float(alive_reward.mean() / seconds),
         "terms": terms,
@@ -69,6 +88,8 @@ def main(argv=None) -> None:
     p.add_argument("--runpod", action="store_true",
                    help="score as training/eval/walk_balance.py does on RunPod: command 0.1 0 0 0 0 0 0, "
                         "no physics randomization, 64 ducks")
+    p.add_argument("--real-servos", action="store_true",
+                   help="closer servo model: supply voltage, shared battery sag, load friction (servo.model=real)")
     p.add_argument("--playground")
     p.add_argument("--set", nargs="*", default=[], metavar="KEY=VALUE")
     a = p.parse_args(argv)
@@ -78,6 +99,8 @@ def main(argv=None) -> None:
         cfg.randomize.enable = False
         a.command = a.command or [0.1, 0, 0, 0, 0, 0, 0]
         a.ducks = 64
+    if a.real_servos:
+        cfg.servo.model = "real"
     cfg.override(a.set)
     cfg.episode_length = 10**9  # one long episode; a fall ends it
     env = cls(a.ducks, cfg, playground=a.playground, seed=a.seed)
@@ -90,6 +113,11 @@ def main(argv=None) -> None:
         res = evaluate(env, f, a.seconds, a.seed, a.command)
         top = ", ".join(f"{k} {v:.3g}" for k, v in res["terms"].items())
         print(f"{f}\n    fell {res['fell']:.0%}  reward/s {res['reward_per_s']:.2f}  [{top}]")
+        if res["servo"]:
+            sv = res["servo"]
+            print(f"    battery: {sv['amps']:.1f} A average, {sv['peak_amps']:.1f} A peak (1 duck in 10 goes higher), "
+                  f"{sv['volts']:.1f} V average, lowest {sv['low_volts']:.1f} V (1 in 10 goes lower), "
+                  f"{sv['brownout']:.0%} ended by brownout (counted in fell)")
 
 
 if __name__ == "__main__":

@@ -94,6 +94,57 @@ physics randomization is drawn again for every episode (Brax draws it once
 per duck slot), and a duck that falls starts a fresh random episode (Brax
 restarts it from a cached first state).
 
+## Real servos (`--real-servos`)
+
+By default the sim's servos are the Playground's: a fixed spring, a fixed
+3.23 Nm limit and a small constant friction, whatever the battery is doing.
+`--real-servos` (on `train` and `evaluate`) switches to a closer model of the
+STS3215, in `duckmac/servo.py`:
+
+- stiffness and top torque follow the supply voltage (about 4.2 Nm on a full
+  pack, 3.2 Nm on a flat one);
+- all 14 servos share one battery: the more they draw together, the further
+  the voltage sags, and under 5 V for 60 ms counts as a brownout (on the real
+  duck the Pi reboots) and ends the episode;
+- gear friction grows with the load on the joint.
+
+The battery (6.8 to 8.3 V resting, 0.05 to 0.30 ohm) and the servo constants
+are randomized per episode. It costs about 10% of the physics speed.
+
+    uv run python -m duckmac.evaluate --env walk ~/duck-policies/walk_m6b.onnx --real-servos
+    uv run python -m duckmac.train --env getup --run getup_real1 --from ~/duck-policies/getup_m4b.onnx \
+        --steps 100M --real-servos --set servo.amps_cost=0.5
+
+`evaluate` then also prints the battery current and the lowest voltage.
+`servo.amps_cost=0.5` adds a penalty per amp of battery current above 3 A
+(`servo.amps_free`), for skills that should be gentle on the pack. To model
+one particular pack: `--set servo.battery_ohms=[0.3,0.4] servo.battery_volts=[7.0,7.6]`.
+
+### Fit it to your own duck
+
+The constants start as the published fit of the 7.4 V STS3215
+([Rhoban BAM](https://github.com/Rhoban/bam), model M3). To use your duck's:
+
+1. On the Pi, with the duck held by its body and both legs hanging free
+   (2.5 minutes; it moves one joint at a time and logs position, load,
+   voltage and current):
+
+       python ~/rl-duck/runtime/diagnose/servo_record.py
+
+   Optional, for the battery's resistance: on the floor, a hand ready,
+   `servo_record.py --squat` (15 s of slow stand-ups).
+2. Copy the `.json` files from `~/servo_recordings/` to the Mac and fit:
+
+       uv run python -m duckmac.servofit ~/duck-policies/servos_*.json ~/duck-policies/squat_*.json
+
+   It prints how far the sim is from the recording with the Playground
+   servo, the published fit and the fit to your duck, and writes
+   `servo_params.json`.
+3. Train and evaluate with `--real-servos --set servo.params=~/duck-policies/servo_params.json`.
+
+`uv run python -m duckmac.servofit --selftest` runs the whole chain against a
+pretend duck with known servos (no robot needed).
+
 ## Check and watch a policy
 
 ```bash
