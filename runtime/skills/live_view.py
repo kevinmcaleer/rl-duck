@@ -49,7 +49,7 @@ DRIVE_RANGE = ((-0.15, 0.15), (-0.2, 0.2), (-1.0, 1.0))
 REQUESTS = ("pause", "switch", "getup", "stand", "crouch", "sit", "eyes", "eyes_up", "eyes_down",
             "eyes_blink", "sim_front", "sim_back", "sim_up",
             "walk", "nod", "shake", "ears", "ears_wiggle",
-            "photo", "record_on", "record_off", "follow_on", "follow_off")
+            "photo", "record_on", "record_off", "follow_on", "follow_off", "follow_check")
 TILT_STEPS = 250  # control steps of roll/pitch kept for the average (5 s at 50 Hz)
 PICTURE = re.compile(r"duck_\w+\.(jpg|png|mp4)")
 PICTURE_TYPES = {"jpg": "image/jpeg", "png": "image/png", "mp4": "video/mp4"}
@@ -231,6 +231,7 @@ class LiveView:
                "camera": self.camera.state() if self.camera is not None else None,
                "ears": self.ears.state() if self.ears is not None else None,
                "head": self.head.state() if self.head is not None else None,
+               "head_check": self.head is not None and self.head.check is not None,
                "events": [{"seq": s, "t": t, "text": x} for s, t, x in list(self.events)]}
         tilt = list(self.tilt)
         if len(tilt) > 10:

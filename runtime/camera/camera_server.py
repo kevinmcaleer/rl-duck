@@ -11,7 +11,8 @@ with the system Python (/usr/bin/python3), because picamera2 comes from apt:
 
 How it talks:
   stdin   one JSON command per line: {"cmd": "photo"}, {"cmd": "record", "on": true},
-          {"cmd": "follow", "on": true}. End of input (skills.py gone) = finish and exit.
+          {"cmd": "follow", "on": true}, {"cmd": "look", "id": 0} (how far has the
+          picture moved since the last look?). End of input (skills.py gone) = finish and exit.
   stdout  one JSON status per line: {"face": ...}, {"saved": ...}, {"error": ...}, ...
   HTTP    http://<pi>:8002/stream.mjpg, the live feed for an <img>
 
@@ -133,6 +134,29 @@ class FaceFinder:
         return [[float(x) / w, float(y) / h, float(bw) / w, float(bh) / h] for x, y, bw, bh in boxes]
 
 
+def picture_shift(a, b, guesses=3):
+    """How far the contents moved from grey picture a to b: (right, down) as parts of its size.
+
+    Somebody walking about moves differently from the room, so this gives a few guesses, best first.
+    """
+    import numpy as np
+
+    h, w = a.shape
+    window = np.outer(np.hanning(h), np.hanning(w))
+    fa, fb = (np.fft.rfft2((p - p.mean()) * window) for p in (a, b))
+    cross = fb * np.conj(fa)
+    # Fine detail is mostly noise and moving edges: keep the coarse part.
+    fy, fx = np.fft.fftfreq(h)[:, None], np.fft.rfftfreq(w)[None, :]
+    peaks = np.fft.irfft2(cross / (np.abs(cross) + 1e-9) * np.exp(-(fx ** 2 + fy ** 2) / (2 * 0.12 ** 2)), (h, w))
+    out = []
+    for _ in range(guesses):
+        y, x = np.unravel_index(np.argmax(peaks), peaks.shape)
+        out.append([float(x - w if x > w // 2 else x) / w, float(y - h if y > h // 2 else y) / h])
+        r = h // 32
+        peaks[np.ix_(np.arange(y - r, y + r + 1) % h, np.arange(x - r, x + r + 1) % w)] = -np.inf
+    return out
+
+
 def pick_face(boxes, last):
     """Stay with the face followed so far; otherwise take the biggest."""
     if not boxes:
@@ -205,6 +229,14 @@ class PiCam:
             bgr = cv2.rotate(bgr, turn[self.rotate])
         return finder.find(bgr)
 
+    def grey(self):
+        """A small upright grey picture, for picture_shift."""
+        import numpy as np
+
+        y = self.cam.capture_array("lores")[: SMALL[1], : SMALL[0]].astype(float)
+        y = y.reshape(SMALL[1] // 4, 4, SMALL[0] // 4, 4).mean((1, 3))
+        return np.rot90(y, -self.rotate // 90)
+
     def make_finder(self):
         return FaceFinder()
 
@@ -274,6 +306,7 @@ class SimCam:
         self.np, self.feed, self.rotate, self.rec = np, feed, rotate, None
         self.running = True
         self.yy, self.xx = np.mgrid[0:self.H, 0:self.W]
+        self.wall = np.random.default_rng(0).random((64, 64)) < 0.4
         threading.Thread(target=self._run, daemon=True).start()
 
     def person(self):
@@ -290,6 +323,8 @@ class SimCam:
         np, xx, yy = self.np, self.xx, self.yy
         img = np.empty((self.H, self.W, 3), np.uint8)
         img[:] = (70, 78, 94)
+        x0, y0 = self.at(0, 0)  # patterned wallpaper: DirectionCheck needs detail to see it move
+        img[self.wall[(yy - int(y0)) // 14 % 64, (xx - int(x0)) // 14 % 64]] = (82, 92, 112)
         img[yy > self.at(0, -0.3)[1]] = (38, 42, 50)
 
         def rect(yaw, pitch, w, h, col):
@@ -315,6 +350,9 @@ class SimCam:
         data = png(self.upright())
         path.write_bytes(data)
         thumb.write_bytes(data)
+
+    def grey(self):
+        return self.upright()[::2, ::2].mean(2)
 
     def make_finder(self):
         return None
@@ -348,6 +386,7 @@ class Server:
         self.viewers = 0
         self.follow = False
         self.finder = None
+        self.looked = None  # the last look's picture
         self.rec_since = None
         self.used = time.time()
         self.stopping = False
@@ -410,6 +449,10 @@ class Server:
         elif cmd == "follow":
             self.follow = bool(msg.get("on"))
             tell(follow=self.follow)
+        elif cmd == "look":
+            new = self.open().grey()
+            old, self.looked = self.looked, new
+            tell(look=msg["id"], moved=picture_shift(old, new) if msg["id"] and old is not None else [[0.0, 0.0]])
         elif cmd == "head":
             SimCam.head = msg["v"]
 
@@ -432,6 +475,7 @@ class Server:
                 if self.finder is None and not self.a.sim:
                     self.finder = cam.make_finder()
                     tell(finder=self.finder.kind)
+                at = time.time()
                 face = pick_face(cam.faces(self.finder), last)
             except ImportError as e:
                 self.follow = False
@@ -443,7 +487,7 @@ class Server:
                 continue
             missed = 0 if face else missed + 1
             last = face or (last if missed < 5 else None)
-            tell(face=face, ms=round((time.time() - t) * 1000))
+            tell(face=face, at=at, ms=round((time.time() - t) * 1000))
             time.sleep(max(0.02, FACE_EVERY - (time.time() - t)))
 
     def housekeeping(self):

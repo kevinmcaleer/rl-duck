@@ -30,6 +30,8 @@ class CameraLink:
         self.face_n = 0  # goes up with every search
         self.face_box = None
         self.face_at = 0.0
+        self.taken = 0.0  # when the picture searched last was taken
+        self.look = None  # (id, guesses of (right, down)): the newest answer to "look"
         self.recording = None
         self.saved = 0  # goes up with every new file, so pages reload the list
         self.last_error_line = ""
@@ -79,9 +81,12 @@ class CameraLink:
                 b = m["face"]
                 self.face_box = b
                 self.face = (b[0] + b[2] / 2, b[1] + b[3] / 2) if b else None
+                self.taken = m.get("at", time.time())
                 self.face_n += 1
                 if b:
                     self.face_at = time.time()
+            if "look" in m:
+                self.look = (m["look"], m["moved"])
             if "follow" in m:
                 self.follow = m["follow"]
             if "recording" in m:
