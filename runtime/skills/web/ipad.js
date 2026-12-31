@@ -279,6 +279,7 @@ $("bphoto").addEventListener("click", () => {
 });
 $("brec").addEventListener("click", () => ask(state?.camera?.recording != null ? "record_off" : "record_on"));
 $("bfollow").addEventListener("click", () => ask(state?.camera?.follow ? "follow_off" : "follow_on"));
+$("bcheck").addEventListener("click", () => ask("follow_check"));
 
 const mmss = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 async function loadShots() {
@@ -336,10 +337,11 @@ function renderCamera() {
   $("rec").hidden = !rec;
   if (rec) $("rectime").textContent = mmss(c.recording);
   $("bfollow").setAttribute("aria-pressed", c.follow);
-  $("followstate").textContent = !c.follow ? "off" : c.face ? "tracking" : "looking for a face";
+  $("followstate").textContent = !c.follow ? "off" : state.head_check ? "checking directions" : c.face ? "tracking" : "looking for a face";
+  $("bcheck").hidden = !c.follow || state.head_check;
   $("headcard").classList.toggle("locked", c.follow);
   hpad.classList.toggle("busy", c.follow);
-  $("headnote").textContent = c.follow ? "following · touch to take over" : "";
+  $("headnote").textContent = state.head_check ? "small moves to check directions" : c.follow ? "following · touch to take over" : "";
   $("facebox").hidden = !(c.face && showing && shown);
   if (c.face && shown) {
     const [x, y, w, h] = c.face;
@@ -373,7 +375,7 @@ function render() {
     if (Math.abs(t) > 0.05) going.push(t > 0 ? "turning left" : "turning right");
   }
   $("skilldesc").textContent = s.estop ? "torque off" : s.paused ? "paused: tap Go" : going.join(", ")
-    || (s.camera?.follow ? "following a face" : k === "walk" ? "ready to walk" : "");
+    || (s.camera?.follow ? s.head_check ? "checking the camera: keep still" : "following a face" : k === "walk" ? "ready to walk" : "");
 
   const has = (n) => (s.skills || []).includes(n) && !(s.disabled || []).includes(n);
   $("bstand").disabled = $("bcrouch").disabled = !has("posture");

@@ -103,7 +103,7 @@ import v2_rl_walk_mujoco  # noqa: E402
 from v2_rl_walk_mujoco import HOME_DIR, RLWalk  # noqa: E402
 from keyboard_controller import KeyboardController, have_joystick  # noqa: E402
 from camera_link import CameraLink  # noqa: E402
-from head_ears import EarMoves, HeadControl  # noqa: E402
+from head_ears import DirectionCheck, EarMoves, HeadControl  # noqa: E402
 from live_view import LiveView  # noqa: E402
 
 HEIGHT_RATE = 1.0  # height command units per second while the d-pad is held
@@ -666,8 +666,13 @@ class Skills(RLWalk):
             cam.send("record", on=what == "record_on")
         elif what == "follow_off":
             cam.send("follow", on=False)
-        elif what == "follow_on" and not self.estopped:
+            if self.head.check is not None:
+                self.head.aim([0, 0, 0])
+        elif what in ("follow_on", "follow_check") and not self.estopped:
             self.head.gesture = None
+            if what == "follow_check" or not self.head.checked:
+                print("Face follow: checking which way the picture moves when the head turns")
+                self.head.check, self.asked, cam.look = DirectionCheck(), None, None
             cam.send("follow", on=True)
             if self.skill == "lookat":  # it aims the head itself
                 self.switch_skill("posture")
@@ -702,7 +707,13 @@ class Skills(RLWalk):
                     self.camera.send("follow", on=False)
                     self.camera.follow = False
         if self.camera is not None and self.camera.follow:
-            self.head.follow(self.camera.face, self.camera.face_n)
+            if self.head.check is not None:
+                self.follow_check()
+            else:
+                self.head.follow(self.camera.face, self.camera.face_n, self.camera.taken)
+        elif self.head.check is not None and self.head.check.t > 10:  # switched off, or no camera
+            self.head.check = None
+            self.head.target = np.zeros(3)
         head = self.head.step(dt)
         if self.skill in ("walk", "posture", "oneleg"):
             commands[3:7] = np.clip(commands[3:7] + head, HEAD_LOW, HEAD_HIGH)
@@ -710,6 +721,33 @@ class Skills(RLWalk):
             self.sim_head = getattr(self, "sim_head", 0) + 1
             if self.sim_head % 5 == 0:  # the pretend camera looks where the head points
                 self.camera.send("head", v=[float(head[2]), float(head[1])])
+
+    def follow_check(self):
+        """Pass DirectionCheck's questions to the camera and its answers back."""
+        check, cam = self.head.check, self.camera
+        if cam.look is not None:
+            check.answer(*cam.look)
+            cam.look = self.asked = None
+        if check.done:
+            self.head.check = None
+            self.head.target = np.zeros(3)
+            if check.shift is None:
+                print("Face follow: couldn't tell which way the picture moves. Using the usual directions;")
+                print("  point the duck at something with detail in it, keep still, and tap Recheck.")
+                return
+            self.head.shift, self.head.checked = check.shift, True
+            (xy, xp), (yy, yp) = check.shift
+            usual = xy > abs(xp) and yp > abs(yy)
+            print(f"Face follow: {'directions as expected' if usual else 'directions differ from the model, corrected'}"
+                  f" (yaw {xy:+.2f} {yy:+.2f}, pitch {xp:+.2f} {yp:+.2f} per rad)")
+            if not SIM:
+                try:
+                    self.head.save(cam.rotate)
+                except OSError as e:
+                    print(f"Face follow: couldn't save that: {e}")
+        elif check.ask is not None and check.ask != self.asked:
+            self.asked = check.ask
+            cam.send("look", id=check.ask)
 
     def handle_request(self):
         """Keyboard and web page actions (no Xbox button for these). True if it switched."""
@@ -746,7 +784,7 @@ class Skills(RLWalk):
         if req in ("nod", "shake"):
             self.head.play(req)
             return False
-        if req in ("photo", "record_on", "record_off", "follow_on", "follow_off"):
+        if req in ("photo", "record_on", "record_off", "follow_on", "follow_off", "follow_check"):
             return self.camera_request(req)
         if self.limp_since is not None and req in ("stand", "crouch", "sit", "switch", "walk"):
             if self.limp_waiting:
@@ -1111,6 +1149,8 @@ def main():
         duck.live.sim = a.sim
         duck.camera = duck.live.camera = CameraLink(a.sim, a.camera_port, a.camera_rotate)
         duck.live.ears, duck.live.head = duck.ears, duck.head
+        if not a.sim:
+            duck.head.load(a.camera_rotate)
         duck.live.start()
     if a.sim:
         print("Simulated duck: nothing here moves a real servo. Page: "

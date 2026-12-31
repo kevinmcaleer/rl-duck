@@ -178,6 +178,14 @@ full screen. It works alongside the page above, on the same server.
 
 Follow face moves the head only: it doesn't turn or walk after you.
 
+The first time you switch it on, the duck turns its head a little left, right, up
+and down for about 7 seconds and watches how the picture moves. That tells it
+which way to turn to bring a face to the middle, whatever way round the servos
+and camera are fitted. Have it standing, pointed at something with detail in it
+(not a blank wall), and keep still. The terminal says what it found, and the
+answer is kept in `~/duck_face_follow.json`. If it still turns the wrong way,
+or you refit the camera or a head servo, tap **Wrong way? Recheck** on the feed.
+
 **Setting up the camera**, once, on the Pi:
 
 ```
