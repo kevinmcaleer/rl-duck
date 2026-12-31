@@ -316,6 +316,30 @@ python ~/rl-duck/runtime/skills/skills.py \
     -p 32 --cutoff_frequency 40
 ```
 
+## Run log: what it was told against what it did
+
+Every run writes a log to `~/duck_logs` (one `.bin` + `.json` per run, the
+newest 40 are kept, about 1.7 MB a minute). Each control step records the
+skill, the command, the IMU (and how old its sample was), every joint's real
+angle and speed, the policy's actions, the goal it asked for, the goal really
+sent (after the speed limit, filter and head commands), the foot switches and
+the gait clock. Everything the app prints goes in too, with times.
+`--log_dir none` turns it off.
+
+Read it with:
+
+    python ~/rl-duck/runtime/diagnose/run_report.py               # newest log
+    python ~/rl-duck/runtime/diagnose/run_report.py --skill posture --plot sway.png
+
+It prints the loop timing, the stance (body lean, each joint's home pose,
+goal, real angle, sag, left/right differences), the sway (frequency, size,
+which joints swing with it and how late they follow, what the foot switches
+did) and plain-language hints. `--plot` needs matplotlib (copy the two files
+to a Mac if the Pi lacks it). `--selftest` shows a report on a made-up log.
+
+A useful recording: start `duck-skills`, let it stand still in walk (sticks
+centred) for 30 s, switch to posture and let it stand 30 s, Ctrl-C.
+
 ## Falls and servo bus errors
 
 - **Limp fall** (default, `--fall limp`): when a fall starts (tipped past about

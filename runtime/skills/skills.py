@@ -104,7 +104,8 @@ from v2_rl_walk_mujoco import HOME_DIR, RLWalk  # noqa: E402
 from keyboard_controller import KeyboardController, have_joystick  # noqa: E402
 from camera_link import CameraLink  # noqa: E402
 from head_ears import DirectionCheck, EarMoves, HeadControl, directions  # noqa: E402
-from live_view import LiveView  # noqa: E402
+from live_view import LiveView, _Tee  # noqa: E402
+from run_log import RunLog  # noqa: E402
 
 HEIGHT_RATE = 1.0  # height command units per second while the d-pad is held
 SWITCH_PAUSE = 0.3  # s of holding still when switching skill
@@ -230,6 +231,24 @@ class Skills(RLWalk):
         self.ears_moving = False
         self.camera = None  # CameraLink when the web page is on
         self.sit_at = None  # time to sit, after a short spell in posture (sit asked while walking)
+        self.run_log = None  # RunLog (--log_dir): every step's command, IMU, joints, targets
+
+    def start_run_log(self, folder, meta=None):
+        """Record every control step from now on (see run_log.py), and every printed line as an event."""
+        meta = dict(meta or {})
+        meta.update(home=[float(x) for x in self.init_pos], control_freq=self.control_freq,
+                    pid=list(self.pid), cutoff_frequency=getattr(self.action_filter, "cutoff_frequency", None),
+                    action_scale=float(self.base_action_scale) if np.ndim(self.base_action_scale) == 0 else None,
+                    pitch_bias=getattr(self, "pitch_bias", None),
+                    imu_remap=os.environ.get("DUCK_IMU_REMAP"),
+                    policies={k: getattr(v, "path", None) or getattr(v, "onnx_model_path", None)
+                              for k, v in self.loaded.items()})
+        try:
+            self.run_log = RunLog(folder, meta)
+        except OSError as e:
+            print(f"No run log: {e}")
+            return
+        sys.stdout = _Tee(sys.stdout, self.run_log.event)
 
     soft_start = SOFT_START_SECONDS  # main() sets it from --soft_start before the duck is made
 
@@ -1083,6 +1102,7 @@ class Skills(RLWalk):
                 self.last_action = action.copy()
 
                 self.motor_targets = self.init_pos + action * self.action_scale
+                want = self.motor_targets.copy()
                 if self.policy_targets is not None:
                     step = MAX_MOTOR_VELOCITY * dt
                     self.motor_targets = np.clip(
@@ -1101,6 +1121,13 @@ class Skills(RLWalk):
                     make_action_dict(self.motor_targets, list(self.hwi.joints.keys()))
                 )
                 self.publish(obs)
+                if self.run_log is not None:
+                    age = getattr(self.imu, "sample_age", None)
+                    self.run_log.step(
+                        step_s=time.time() - t, skill=self.skill, kp=self.pid[0], commands=commands,
+                        obs=obs, action=action, want=want, sent=self.motor_targets,
+                        imu_age=age() if age else float("nan"),
+                    )
                 i += 1
                 if i % 50 == 0 and self.skill == "posture":
                     print(f"height {self.height:+.2f}", end="\r")
@@ -1126,6 +1153,8 @@ class Skills(RLWalk):
 
             pickle.dump(self.saved_obs, open("robot_saved_obs.pkl", "wb"))
         print("TURNING OFF")
+        if self.run_log is not None:
+            self.run_log.close()
 
 
 def make_skills(a):
@@ -1188,6 +1217,9 @@ def main():
                    help="turn the camera picture clockwise, degrees")
     p.add_argument("--keyboard", action="store_true",
                    help="drive from this terminal even if an Xbox pad is connected")
+    p.add_argument("--log_dir", default="~/duck_logs",
+                   help="folder for the run log: every control step's command, IMU, joint angles and "
+                        "targets (runtime/diagnose/run_report.py reads it); 'none' turns it off")
     p.add_argument("--soft_start", type=float, default=SOFT_START_SECONDS,
                    help="s to ease into the start pose and full stiffness (0 = the runtime's sudden start-up)")
     a = p.parse_args()
@@ -1220,6 +1252,8 @@ def main():
         print("Then run skills.py again.")
         sys.exit(1)
     duck.load_skill_settings()
+    if a.log_dir and a.log_dir.lower() != "none":
+        duck.start_run_log(a.log_dir, meta={"sim": a.sim, "argv": sys.argv[1:]})
     if a.web:
         names = [n for n in duck.hwi.joints if "antenna" not in n]
         duck.live = LiveView(names, list(duck.loaded), a.web)
