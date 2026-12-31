@@ -140,6 +140,10 @@ SKILL_SETTINGS = os.path.expanduser("~/duck_skills_enabled.json")  # skills turn
 STANDING = ("walk", "posture", "express", "lookat", "oneleg", "jump")
 # Limits of the head commands: neck, pitch, yaw, roll (rad), as the Xbox pad's.
 HEAD_LOW, HEAD_HIGH = np.array([-0.34, -0.78, -0.5, -0.5]), np.array([1.1, 0.78, 0.5, 0.5])
+SOFT_START_SECONDS = 3.0  # start-up: ease to the start pose and stiffness over this long (--soft_start)
+SOFT_START_KP = 2  # stiffness the soft start begins from (the runtime's "low kps")
+SOFT_START_MISS = 0.35  # rad: a joint this far from the start pose after it is pushing on something
+SOFT_START_RATE = 25  # goal and stiffness updates per second during the soft start
 EXPECTED_IMU_REMAP = "0,1,0, 1,0,0, 0,0,-1"  # Kev's duck (rl-duck runtime/bno085)
 
 
@@ -226,6 +230,74 @@ class Skills(RLWalk):
         self.ears_moving = False
         self.camera = None  # CameraLink when the web page is on
         self.sit_at = None  # time to sit, after a short spell in posture (sit asked while walking)
+
+    soft_start = SOFT_START_SECONDS  # main() sets it from --soft_start before the duck is made
+
+    def start(self):
+        """Turn the servos on gently (RLWalk.__init__ calls this).
+
+        The runtime's own start-up sets the start pose at stiffness 2, waits,
+        then jumps every servo to full stiffness at once: all 14 then drive
+        flat out together, the biggest current spike of the whole run, and the
+        one that resets the Pi. Here each joint's goal slides from where it is
+        to the start pose while the stiffness rises with it, so no servo is
+        ever far from its goal.
+        """
+        kps = [self.pid[0]] * 14
+        kds = [self.pid[2]] * 14
+        kps[5:9] = [8, 8, 8, 8]  # lower head kps, as the runtime does
+        hwi = self.hwi
+        names = list(hwi.joints.keys())
+        ids = list(hwi.joints.values())
+        soft = self.soft_start and self.soft_start > 0
+        now = None
+        if soft:
+            for _ in range(3):
+                now = hwi.get_present_positions()
+                if now is not None and len(now) == len(names):
+                    break
+                time.sleep(0.05)
+            if now is None or len(now) != len(names):
+                print("Soft start: couldn't read the servos, using the runtime's start-up")
+                soft = False
+            else:
+                # Goals where the joints are now, before any stiffness is written,
+                # so nothing jumps whatever goal the servos were left with.
+                now = np.array(now, dtype=float)
+                hwi.set_position_all(make_action_dict(now, names))
+        hwi.set_kps(kps)  # some runtime versions write these to the servos straight away
+        hwi.set_kds(kds)
+        if not soft:
+            hwi.turn_on()
+            time.sleep(2)
+            return
+        target_kp = np.array(kps, dtype=float)
+        start_kp = np.full(len(ids), float(SOFT_START_KP))
+        hwi.io.set_kps(ids, [int(k) for k in start_kp])
+        goal = np.array([hwi.init_pos[n] for n in names], dtype=float)
+        try:
+            hwi.io.enable_torque(ids)
+        except Exception:  # noqa: BLE001  (an older rustypot may not have it)
+            pass
+        steps = max(1, int(self.soft_start * SOFT_START_RATE))
+        print(f"Soft start: easing to the start pose over {self.soft_start:.1f} s")
+        for k in range(1, steps + 1):
+            x = k / steps
+            a = x * x * (3 - 2 * x)  # smooth in and out
+            hwi.set_position_all(make_action_dict(now + a * (goal - now), names))
+            kp = start_kp + min(1.0, 2 * x) * (target_kp - start_kp)  # full stiffness by half way
+            hwi.io.set_kps(ids, [int(round(v)) for v in kp])
+            time.sleep(1 / SOFT_START_RATE)
+        print("Soft start: done")
+        got = hwi.get_present_positions()
+        if got is not None and len(got) == len(names):
+            err = np.abs(np.array(got, dtype=float) - goal)
+            worst = int(np.argmax(err))
+            if err[worst] > SOFT_START_MISS:
+                print(f"Soft start: {names[worst]} is {err[worst]:.2f} rad short of the start pose,")
+                print("  so the legs are pushing on something and the servos are working hard.")
+                print("  Start with the duck held up or standing on its feet, not lying down.")
+        time.sleep(0.5)
 
     def set_look_target(self, yaw, pitch):
         """Where to look, -1..1 each: yaw left (+) / right, pitch up (+) / down.
@@ -1116,7 +1188,10 @@ def main():
                    help="turn the camera picture clockwise, degrees")
     p.add_argument("--keyboard", action="store_true",
                    help="drive from this terminal even if an Xbox pad is connected")
+    p.add_argument("--soft_start", type=float, default=SOFT_START_SECONDS,
+                   help="s to ease into the start pose and full stiffness (0 = the runtime's sudden start-up)")
     a = p.parse_args()
+    Skills.soft_start = a.soft_start
     if a.sim:
         # Every skill, with made-up motions unless a file is given (its name picks the motion).
         for k in ("walk", "posture", "sit", "getup", "rollover", "safefall", "express", "lookat", "oneleg", "jump"):

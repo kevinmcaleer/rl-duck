@@ -326,6 +326,13 @@ python ~/rl-duck/runtime/skills/skills.py \
   its back) or gets up. Without `--getup` it stays limp and paused: stand it up
   and press **A** (space in the terminal or on the web page), and it eases to the start pose. `--fall safefall` runs the
   safe-fall policy instead, and `--fall none` does nothing special.
+- **Soft start** (`--soft_start 3`, the default; 0 for the runtime's own): the
+  runtime's start-up sets the start pose at stiffness 2 and then jumps every
+  servo to full stiffness at once, the biggest current spike of a run and the
+  one that reset the Pi. Instead each goal slides from where the joint is to
+  the start pose over 3 s while the stiffness rises. If a joint is still far
+  from the pose after that, it says the legs are pushing on something: start
+  with the duck held up or on its feet, not lying down.
 - **Servo errors at start-up**: if the servos don't answer while skills.py
   starts (an `OSError: Parsing error` in `set_kps`, say), it runs
   `bus_check.py` instead of showing a traceback: it lists any other program
