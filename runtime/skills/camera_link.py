@@ -31,6 +31,7 @@ class CameraLink:
         self.face_box = None
         self.face_at = 0.0
         self.taken = 0.0  # when the picture searched last was taken
+        self.view = None  # (across, down) rad the upright picture shows, if the lens is known
         self.look = None  # (id, guesses of (right, down)): the newest answer to "look"
         self.recording = None
         self.saved = 0  # goes up with every new file, so pages reload the list
@@ -75,6 +76,8 @@ class CameraLink:
                 continue
             if "ready" in m:
                 self.info = m
+            if m.get("view"):
+                self.view = m["view"]
             if m.get("open"):
                 self.error = None
             if "face" in m:
