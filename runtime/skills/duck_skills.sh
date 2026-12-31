@@ -14,7 +14,7 @@
 #   DUCK_VENV     the runtime's virtualenv            (default open-duck_mini-runtime)
 #   DUCK_RUNTIME  Open_Duck_Mini_Runtime checkout     (default ~/Open_Duck_Mini_Runtime)
 #   DUCK_KP       servo P gain, skills.py -p          (default 32)
-#   DUCK_CUTOFF   action filter cutoff Hz             (default 40)
+#   DUCK_CUTOFF   action filter cutoff Hz             (default 40; none = no filter)
 #   DUCK_IMU_REMAP  IMU axes (default: this duck's, "0,1,0, 1,0,0, 0,0,-1")
 set -euo pipefail
 
@@ -70,4 +70,6 @@ printf '  %s\n' "${loaded[@]}"
 echo "IMU remap: $DUCK_IMU_REMAP"
 
 cd "$DUCK_RUNTIME/scripts"
-exec python "$HERE/skills.py" "${args[@]}" -p "${DUCK_KP:-32}" --cutoff_frequency "${DUCK_CUTOFF:-40}" "$@"
+cutoff=(--cutoff_frequency "${DUCK_CUTOFF:-40}")
+[ "${DUCK_CUTOFF:-40}" = "none" ] && cutoff=()
+exec python "$HERE/skills.py" "${args[@]}" -p "${DUCK_KP:-32}" "${cutoff[@]}" "$@"
